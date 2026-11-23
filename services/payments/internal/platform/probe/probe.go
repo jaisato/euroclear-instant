@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -37,15 +39,32 @@ func Check(ctx context.Context, client *http.Client, url string) error {
 	return nil
 }
 
+// URLFromListenAddr builds a local /livez URL from an HTTP_ADDR value
+// (e.g. ":9090" -> "http://127.0.0.1:9090/livez", "[::]:9090" -> "http://[::1]:9090/livez").
+// Falls back to DefaultURL when addr is empty or cannot be parsed.
+func URLFromListenAddr(addr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || port == "" {
+		return DefaultURL
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/livez"
+}
+
 // Run implements the healthcheck command and returns the process exit code.
-// The URL comes from the first argument, then HEALTHCHECK_URL, then DefaultURL.
+// Precedence: first CLI argument -> HEALTHCHECK_URL -> HTTP_ADDR -> DefaultURL.
 func Run(args []string, getenv func(string) string, stderr io.Writer) int {
-	url := DefaultURL
-	if v := getenv("HEALTHCHECK_URL"); v != "" {
+	url := URLFromListenAddr(getenv("HTTP_ADDR"))
+	if v := strings.TrimSpace(getenv("HEALTHCHECK_URL")); v != "" {
 		url = v
 	}
-	if len(args) > 0 && args[0] != "" {
-		url = args[0]
+	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
+		url = strings.TrimSpace(args[0])
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultTimeout)

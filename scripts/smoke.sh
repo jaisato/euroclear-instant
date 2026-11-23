@@ -3,6 +3,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="${ROOT}/deploy/compose/.env"
+if [[ -f "${ENV_FILE}" ]]; then
+  # Load unset variables from deploy/compose/.env without executing shell code.
+  while IFS='=' read -r key value; do
+    [[ -z "${key}" || "${key}" == \#* ]] && continue
+    [[ "${key}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    value="${value%$'\r'}"
+    if [[ -z "${!key+x}" ]]; then
+      export "${key}=${value}"
+    fi
+  done < "${ENV_FILE}"
+fi
+
 COMPOSE=(docker compose -f "${ROOT}/deploy/compose/compose.yaml")
 WITH_OBS=false
 [[ "${1:-}" == "--with-obs" ]] && WITH_OBS=true
@@ -27,19 +40,20 @@ http_ok "payments-api /v1/info" "http://localhost:${PAYMENTS_API_PORT:-28080}/v1
 http_ok "vop-service /livez"    "http://localhost:${VOP_PORT:-28081}/livez" '"status":"ok"'
 http_ok "vop-service /v1/info"  "http://localhost:${VOP_PORT:-28081}/v1/info" '"MTCH"'
 http_ok "console /api/livez"    "http://localhost:${CONSOLE_PORT:-23000}/api/livez" '"service":"console"'
-if curl -fsSI --max-time 5 "http://localhost:${CONSOLE_PORT:-23000}/" | grep -qi '^content-security-policy:'; then
+headers="$(curl -fsSI --max-time 5 "http://localhost:${CONSOLE_PORT:-23000}/" || true)"
+if grep -qi '^content-security-policy:' <<< "${headers}"; then
   pass "console sends security headers"
 else
   fail "console security headers missing"
 fi
 
 echo "Infrastructure"
-if "${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc \
-  "select string_agg(datname, ',' order by datname) from pg_database where datname in ('ledger','temporal','temporal_visibility')" \
-  | grep -qx 'ledger,temporal,temporal_visibility'; then
+dbs="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc \
+  "select string_agg(datname, ',' order by datname) from pg_database where datname in ('ledger','temporal','temporal_visibility')" || true)"
+if [[ "${dbs}" == "ledger,temporal,temporal_visibility" ]]; then
   pass "postgres databases (ledger, temporal, temporal_visibility)"
 else
-  fail "postgres databases missing"
+  fail "postgres databases missing (got '${dbs}')"
 fi
 if [[ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc 'show wal_level')" == "logical" ]]; then
   pass "postgres wal_level=logical"
@@ -47,7 +61,8 @@ else
   fail "postgres wal_level is not logical"
 fi
 if [[ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" == "PONG" ]]; then pass "redis PING"; else fail "redis PING"; fi
-if "${COMPOSE[@]}" exec -T redpanda rpk cluster health | grep -qE 'Healthy:.+true'; then
+rp_health="$("${COMPOSE[@]}" exec -T redpanda rpk cluster health || true)"
+if grep -qE 'Healthy:.+true' <<< "${rp_health}"; then
   pass "redpanda cluster healthy"
 else
   fail "redpanda cluster unhealthy"

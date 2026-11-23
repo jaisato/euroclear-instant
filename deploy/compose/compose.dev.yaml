@@ -37,7 +37,7 @@ services:
     command:
       - sh
       - -c
-      - command -v cargo-watch >/dev/null || cargo install cargo-watch --locked; exec cargo watch -x 'run --bin vop-service'
+      - set -e; export PATH="/cargo/bin:$$PATH"; command -v cargo-watch >/dev/null || cargo install cargo-watch --locked; exec cargo watch -x 'run --bin vop-service'
     volumes:
       - ../../services/vop:/src
       - cargo:/cargo

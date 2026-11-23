@@ -77,6 +77,8 @@ Override any of them in `deploy/compose/.env` (copy `.env.example`).
 | Redpanda Console | http://localhost:28088 |
 | Kafka API (Redpanda) | localhost:29092 |
 | Schema Registry | http://localhost:29081 |
+| Pandaproxy (Redpanda HTTP) | http://localhost:29082 |
+| Redpanda Admin API | http://localhost:29644 |
 | PostgreSQL | localhost:25432 (`postgres` / `ledger` / `temporal`) |
 | Redis | localhost:26379 |
 | Grafana (obs) | http://localhost:23001 (admin / admin) |
@@ -91,4 +93,4 @@ Override any of them in `deploy/compose/.env` (copy `.env.example`).
 - **Clock skew after laptop sleep** (Temporal timers, TLS): `sudo hwclock -s` inside WSL2.
 - **gRPC DNS timeouts on WSL2 (`temporal` CLI)**: Docker's embedded DNS on WSL2 can stall on
   `_grpclb` SRV queries; `TEMPORAL_ADDRESS=passthrough:///temporal:7233` bypasses SRV lookups.
-- **Out of memory**: raise `memory` in `.wslconfig` or skip the `obs` profile (`make up-infra`).
+- **Out of memory**: raise `memory` in `.wslconfig` or skip the `obs` profile (`make up-ci`).

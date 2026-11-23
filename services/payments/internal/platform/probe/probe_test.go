@@ -49,14 +49,39 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestURLFromListenAddr(t *testing.T) {
+	tests := map[string]struct {
+		addr string
+		want string
+	}{
+		"empty uses default":      {addr: "", want: probe.DefaultURL},
+		"invalid uses default":    {addr: "not-an-addr", want: probe.DefaultURL},
+		"port only":               {addr: ":9090", want: "http://127.0.0.1:9090/livez"},
+		"wildcard ipv4":           {addr: "0.0.0.0:9090", want: "http://127.0.0.1:9090/livez"},
+		"wildcard ipv6":           {addr: "[::]:9090", want: "http://[::1]:9090/livez"},
+		"explicit bind preserved": {addr: "127.0.0.2:9090", want: "http://127.0.0.2:9090/livez"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := probe.URLFromListenAddr(tc.addr); got != tc.want {
+				t.Fatalf("URLFromListenAddr(%q) = %q, want %q", tc.addr, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunURLPrecedence(t *testing.T) {
 	ok := server(t, http.StatusOK)
 	failing := server(t, http.StatusInternalServerError)
 	envURL := func(key string) string {
-		if key == "HEALTHCHECK_URL" {
+		switch key {
+		case "HEALTHCHECK_URL":
 			return failing.URL
+		case "HTTP_ADDR":
+			return ok.Listener.Addr().String()
+		default:
+			return ""
 		}
-		return ""
 	}
 
 	var stderr bytes.Buffer
@@ -64,14 +89,21 @@ func TestRunURLPrecedence(t *testing.T) {
 		t.Fatalf("argument must win over env: exit %d, stderr %q", code, stderr.String())
 	}
 	if code := probe.Run(nil, envURL, &stderr); code != 1 || !strings.Contains(stderr.String(), "HTTP 500") {
-		t.Fatalf("env URL must be used: exit %d, stderr %q", code, stderr.String())
+		t.Fatalf("HEALTHCHECK_URL must win over HTTP_ADDR: exit %d, stderr %q", code, stderr.String())
+	}
+	httpAddrOnly := func(key string) string {
+		if key == "HTTP_ADDR" {
+			return ok.Listener.Addr().String()
+		}
+		return ""
+	}
+	if code := probe.Run(nil, httpAddrOnly, &stderr); code != 0 {
+		t.Fatalf("HTTP_ADDR must be used when HEALTHCHECK_URL is unset: exit %d, stderr %q", code, stderr.String())
 	}
 }
 
 func TestRunDefaultsToLocalLivez(t *testing.T) {
 	var stderr bytes.Buffer
-	// Nothing listens on the default port in tests, so the probe must fail
-	// and mention the default URL.
 	code := probe.Run([]string{""}, noEnv, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "127.0.0.1:8080") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())

@@ -85,7 +85,7 @@ cover-web: ## Vitest coverage gate (thresholds in vitest.config.ts)
 COMPOSE     := docker compose -f deploy/compose/compose.yaml
 COMPOSE_DEV := $(COMPOSE) -f deploy/compose/compose.dev.yaml
 
-.PHONY: up up-infra dev down reset ps logs smoke
+.PHONY: up up-infra up-ci dev down reset ps logs smoke
 up: ## Full stack: infra + apps + observability (built images)
 	$(COMPOSE) --profile infra --profile apps --profile obs up -d --build --wait --wait-timeout 600
 

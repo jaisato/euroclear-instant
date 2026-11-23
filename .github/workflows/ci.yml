@@ -61,7 +61,6 @@ jobs:
               - 'scripts/smoke.sh'
               - 'services/**/Dockerfile'
               - 'services/**/.dockerignore'
-              - 'services/**'
 
   go:
     name: Go (payments)

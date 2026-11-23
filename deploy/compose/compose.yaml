@@ -6,9 +6,9 @@
 #   obs    grafana/otel-lgtm: OTel Collector + Prometheus + Tempo + Loki + Grafana
 #   chaos  Toxiproxy for network fault injection
 #
+# Host ports bind 127.0.0.1 by default (override BIND_ADDR in .env if needed)
+# and use a dedicated 2xxxx range so this stack coexists with other projects.
 #
-# Host ports use a dedicated 2xxxx range so this stack can run next to other
-# local projects (5432, 3000, 4317... are commonly taken). See .env.example.
 # Usage: make up | make up-infra | make dev | make down | make reset
 # Credentials below are local-only defaults; override them in deploy/compose/.env.
 name: euroclear-instant
@@ -44,12 +44,12 @@ services:
       - max_wal_senders=10
       - -c
       - max_connections=300
-    ports: ["${POSTGRES_PORT:-25432}:5432"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${POSTGRES_PORT:-25432}:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ledger"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ledger"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -59,7 +59,7 @@ services:
     profiles: [infra]
     image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
-    ports: ["${REDIS_PORT:-26379}:6379"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${REDIS_PORT:-26379}:6379"]
     volumes: [redisdata:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -85,10 +85,10 @@ services:
       - --rpc-addr=redpanda:33145
       - --advertise-rpc-addr=redpanda:33145
     ports:
-      - "${KAFKA_PORT:-29092}:19092"
-      - "${SCHEMA_REGISTRY_PORT:-29081}:18081"
-      - "${PANDAPROXY_PORT:-29082}:18082"
-      - "${REDPANDA_ADMIN_PORT:-29644}:9644"
+      - "${BIND_ADDR:-127.0.0.1}:${KAFKA_PORT:-29092}:19092"
+      - "${BIND_ADDR:-127.0.0.1}:${SCHEMA_REGISTRY_PORT:-29081}:18081"
+      - "${BIND_ADDR:-127.0.0.1}:${PANDAPROXY_PORT:-29082}:18082"
+      - "${BIND_ADDR:-127.0.0.1}:${REDPANDA_ADMIN_PORT:-29644}:9644"
     volumes: [redpandadata:/var/lib/redpanda/data]
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
@@ -106,7 +106,7 @@ services:
       SCHEMAREGISTRY_URLS: http://redpanda:8081
       REDPANDA_ADMINAPI_ENABLED: "true"
       REDPANDA_ADMINAPI_URLS: http://redpanda:9644
-    ports: ["${REDPANDA_CONSOLE_PORT:-28088}:8080"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${REDPANDA_CONSOLE_PORT:-28088}:8080"]
     depends_on:
       redpanda: { condition: service_healthy }
 
@@ -128,12 +128,12 @@ services:
       <<: *temporal-db-env
       BIND_ON_IP: 0.0.0.0
       DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig/development-sql.yaml
-    ports: ["${TEMPORAL_PORT:-27233}:7233"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${TEMPORAL_PORT:-27233}:7233"]
     volumes: [./temporal/dynamicconfig:/etc/temporal/dynamicconfig:ro]
     depends_on:
       temporal-schema: { condition: service_completed_successfully }
     healthcheck:
-      test: ["CMD-SHELL", "nc -z $$(hostname -i) 7233"]
+      test: ["CMD", "nc", "-z", "127.0.0.1", "7233"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -160,7 +160,7 @@ services:
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CORS_ORIGINS: http://localhost:${CONSOLE_PORT:-23000}
-    ports: ["${TEMPORAL_UI_PORT:-28233}:8080"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${TEMPORAL_UI_PORT:-28233}:8080"]
     depends_on:
       temporal-namespace: { condition: service_completed_successfully }
 
@@ -176,7 +176,7 @@ services:
       APP_ENV: local
       HTTP_ADDR: :8080
       LOG_LEVEL: ${LOG_LEVEL:-info}
-    ports: ["${PAYMENTS_API_PORT:-28080}:8080"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${PAYMENTS_API_PORT:-28080}:8080"]
 
   vop-service:
     <<: *restart
@@ -188,7 +188,7 @@ services:
       APP_ENV: local
       HTTP_ADDR: :8081
       RUST_LOG: ${RUST_LOG:-info}
-    ports: ["${VOP_PORT:-28081}:8081"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${VOP_PORT:-28081}:8081"]
 
   console:
     <<: *restart
@@ -199,7 +199,7 @@ services:
     environment:
       APP_ENV: local
       PAYMENTS_API_URL: http://payments-api:8080
-    ports: ["${CONSOLE_PORT:-23000}:3000"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${CONSOLE_PORT:-23000}:3000"]
     depends_on:
       payments-api: { condition: service_healthy }
 
@@ -211,10 +211,16 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
-      - "${GRAFANA_PORT:-23001}:3000" # Grafana
-      - "${OTLP_GRPC_PORT:-24317}:4317" # OTLP gRPC
-      - "${OTLP_HTTP_PORT:-24318}:4318" # OTLP HTTP
+      - "${BIND_ADDR:-127.0.0.1}:${GRAFANA_PORT:-23001}:3000" # Grafana
+      - "${BIND_ADDR:-127.0.0.1}:${OTLP_GRPC_PORT:-24317}:4317" # OTLP gRPC
+      - "${BIND_ADDR:-127.0.0.1}:${OTLP_HTTP_PORT:-24318}:4318" # OTLP HTTP
     volumes: [lgtmdata:/data]
+    healthcheck:
+      test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
 
   # ---------------------------------------------------------------- chaos
   toxiproxy:
@@ -222,7 +228,7 @@ services:
     profiles: [chaos]
     image: ghcr.io/shopify/toxiproxy:2.13.0
     command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
-    ports: ["${TOXIPROXY_PORT:-28474}:8474"]
+    ports: ["${BIND_ADDR:-127.0.0.1}:${TOXIPROXY_PORT:-28474}:8474"]
     volumes: [./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro]
 
 volumes:
