@@ -14,8 +14,18 @@ export default defineConfig({
     include: ["tests/**/*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      include: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"],
-      exclude: ["**/*.d.ts"],
+      // Count every source file so new folders can never escape the gate.
+      // Keep thresholds in sync with COVERAGE_MIN in .github/workflows/ci.yml.
+      include: ["**/*.{ts,tsx}"],
+      exclude: [
+        "**/*.d.ts",
+        "**/*.config.{ts,mts,mjs}",
+        "tests/**",
+        "e2e/**",
+        "coverage/**",
+        ".next/**",
+        "node_modules/**",
+      ],
       reporter: ["text", "text-summary", "lcov", "json-summary"],
       thresholds: {
         lines: 95,

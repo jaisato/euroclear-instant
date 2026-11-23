@@ -5,15 +5,23 @@
 1. One feature = one branch = one pull request, always created from an up-to-date `main`.
 2. Branch names follow `<type>/<short-kebab-description>`, e.g. `feat/ledger-schema`, `ci/pipeline-skeleton`.
 3. PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `ci:`, `docs:`, `test:`, `build:`, `refactor:`, `perf:`). PRs are **squash-merged**, so the PR title becomes the commit on `main`.
-4. Once the CI pipeline is in place, a PR is mergeable only when the aggregated `ci-ok` check is green.
+4. A PR is mergeable only when the aggregated `ci-ok` check is green (enforced by a repository
+   ruleset on `main`: PR required, linear history, squash only, no force pushes).
 
 ## Quality gates
 
 | Component | Lint | Tests | Coverage gate |
 |---|---|---|---|
-| `services/payments` (Go) | `gofmt`, `go vet` | `go test -race` (unit + integration) | ≥95 % lines (`make cover-go`) |
-| `services/vop` (Rust) | `cargo fmt`, `cargo clippy -D warnings` | `cargo test` | ≥95 % lines (`cargo llvm-cov`) |
-| `services/console` (TypeScript) | `eslint`, `tsc --noEmit` | `vitest` | ≥95 % lines/statements/functions |
+| `services/payments` (Go) | `gofmt`, `golangci-lint` (`.golangci.yml`), `govulncheck` | `go test -race` (unit + integration) | ≥95 % lines (`.testcoverage.yml`) |
+| `services/vop` (Rust) | `cargo fmt`, `cargo clippy -D warnings`, `cargo deny` | `cargo test` | ≥95 % lines (`cargo llvm-cov`) |
+| `services/console` (TypeScript) | `eslint`, `tsc --noEmit`, `npm audit` | `vitest` | ≥95 % lines/statements/functions |
+| Repository | `gitleaks` (full history), Trivy (vuln/secret/misconfig) | — | — |
+
+## Continuous integration
+
+`.github/workflows/ci.yml` detects which components changed (`dorny/paths-filter`) and runs only
+the relevant jobs; skipped jobs count as passing for `ci-ok`. Each job writes its coverage table
+to the run summary.
 
 Excluded from coverage: generated code and the thin `main` wiring entrypoints, which only call
 testable `Run`/`serve` functions (see ADR-0007, planned).
