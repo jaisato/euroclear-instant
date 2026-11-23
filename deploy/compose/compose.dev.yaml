@@ -1,0 +1,72 @@
+# Hot-reload overrides for development (make dev).
+# Source is bind-mounted from the Linux filesystem; build artefacts and caches
+# live in named volumes so nothing root-owned is written into the repository.
+services:
+  payments-api:
+    image: golang:1.27-alpine
+    build: !reset null
+    working_dir: /src
+    environment:
+      GOFLAGS: -buildvcs=false
+    command:
+      - go
+      - run
+      - github.com/air-verse/air@v1.67.4
+      - --tmp_dir=/tmp/air
+      - --build.cmd=go build -o /tmp/air/api ./cmd/api
+      - --build.entrypoint=/tmp/air/api
+      - --build.exclude_dir=bin
+    volumes:
+      - ../../services/payments:/src
+      - gomod:/go/pkg/mod
+      - gobuild:/root/.cache/go-build
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/livez >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  vop-service:
+    image: rust:1.100.0-slim-trixie
+    build: !reset null
+    working_dir: /src
+    environment:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_HOME: /cargo
+      CARGO_TARGET_DIR: /target
+    command:
+      - sh
+      - -c
+      - command -v cargo-watch >/dev/null || cargo install cargo-watch --locked; exec cargo watch -x 'run --bin vop-service'
+    volumes:
+      - ../../services/vop:/src
+      - cargo:/cargo
+      - cargotarget:/target
+    healthcheck:
+      disable: true
+
+  console:
+    image: node:24-alpine
+    build: !reset null
+    working_dir: /app
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+      WATCHPACK_POLLING: "false"
+    command: ["sh", "-c", "npm ci --no-audit --no-fund && exec npm run dev -- --hostname 0.0.0.0"]
+    volumes:
+      - ../../services/console:/app
+      - consolemodules:/app/node_modules
+      - consolenext:/app/.next
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 60
+
+volumes:
+  gomod:
+  gobuild:
+  cargo:
+  cargotarget:
+  consolemodules:
+  consolenext:

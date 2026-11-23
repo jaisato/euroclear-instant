@@ -1,0 +1,26 @@
+[
+  {
+    "name": "postgres",
+    "listen": "0.0.0.0:15432",
+    "upstream": "postgres:5432",
+    "enabled": true
+  },
+  {
+    "name": "redis",
+    "listen": "0.0.0.0:16379",
+    "upstream": "redis:6379",
+    "enabled": true
+  },
+  {
+    "name": "redpanda",
+    "listen": "0.0.0.0:19093",
+    "upstream": "redpanda:9092",
+    "enabled": true
+  },
+  {
+    "name": "vop-service",
+    "listen": "0.0.0.0:18091",
+    "upstream": "vop-service:8081",
+    "enabled": true
+  }
+]

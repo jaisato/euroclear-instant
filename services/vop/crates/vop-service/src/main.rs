@@ -1,12 +1,31 @@
 //! Process entrypoint: tracing, configuration and signal handling only.
 //! All behaviour lives in the library crate and is unit-tested there.
+//!
+//! `vop-service healthcheck` probes the local `/livez` endpoint and exits
+//! non-zero when unhealthy (Docker HEALTHCHECK in the distroless image).
 
+use std::{process::ExitCode, time::Duration};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
-use vop_service::{SERVICE_NAME, app, config::Config, serve};
+use vop_service::{SERVICE_NAME, app, config::Config, healthcheck_addr, probe, serve};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let cfg = Config::from_env(|key| std::env::var(key).ok())?;
+
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        let target = healthcheck_addr(cfg.listen_addr);
+        return Ok(
+            match probe(target, "/livez", Duration::from_secs(3)).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            },
+        );
+    }
+
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(
@@ -14,7 +33,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let cfg = Config::from_env(|key| std::env::var(key).ok())?;
     let listener = TcpListener::bind(cfg.listen_addr).await?;
     tracing::info!(service = SERVICE_NAME, addr = %cfg.listen_addr, env = %cfg.environment, "http server listening");
 
@@ -26,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     tracing::info!(service = SERVICE_NAME, "http server stopped");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Resolves on SIGINT or SIGTERM. If a handler cannot be installed, that

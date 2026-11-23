@@ -1,0 +1,7 @@
+target/
+**/*.profraw
+lcov.info
+coverage.txt
+deny.toml
+Dockerfile
+.dockerignore

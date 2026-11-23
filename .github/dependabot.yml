@@ -41,3 +41,19 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/services/payments, /services/vop, /services/console]
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "build(deps)" }
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /deploy/compose
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "build(deps)" }
+    groups:
+      compose-images:
+        patterns: ["*"]

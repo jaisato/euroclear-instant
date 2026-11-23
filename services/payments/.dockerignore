@@ -1,0 +1,7 @@
+bin/
+cover*.out
+*.test
+.golangci.yml
+.testcoverage.yml
+Dockerfile
+.dockerignore
