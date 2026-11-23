@@ -27,8 +27,8 @@ strict accounting consistency, idempotency, fault tolerance and predictable late
 | `services/payments` | Go | Payments API, Temporal workers, double-entry ledger, ISO 20022, bank simulator, fraud & reconciliation consumers |
 | `services/vop` | Rust (axum/tokio) | EPC VoP name-matching engine and sanctions pre-screening |
 | `services/console` | Next.js + TypeScript | Transfer simulator, bank fault injector, ledger audit viewer |
-| `deploy/` | Docker Compose, Helm | Local environment (WSL2) and k3s production charts |
-| `infra/` | OpenTofu | Hetzner server, Cloudflare Tunnel, DNS and Access |
+| `deploy/` _(planned)_ | Docker Compose, Helm | Local environment (WSL2) and k3s production charts |
+| `infra/` _(planned)_ | OpenTofu | Hetzner server, Cloudflare Tunnel, DNS and Access |
 
 ## Quick start
 

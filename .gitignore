@@ -10,8 +10,11 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+.envrc
 *.pem
 *.key
+*.p12
+*.pfx
 secrets/
 *.age
 !*.sops.*
@@ -45,6 +48,8 @@ npm-debug.log*
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfvars
+!*.tfvars.example
 .terraform.lock.hcl.bak
 kubeconfig*
 

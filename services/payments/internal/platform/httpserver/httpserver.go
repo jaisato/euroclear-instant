@@ -41,6 +41,9 @@ func Serve(ctx context.Context, srv *http.Server, ln net.Listener, timeout time.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		// Deadline exceeded: force-close remaining connections so handler
+		// goroutines do not outlive the server.
+		_ = srv.Close()
 		return fmt.Errorf("httpserver: graceful shutdown: %w", err)
 	}
 	return nil

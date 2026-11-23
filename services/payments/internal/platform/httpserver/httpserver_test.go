@@ -108,6 +108,11 @@ func TestServeReportsShutdownTimeout(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want deadline exceeded", err)
 	}
+	// Remaining connections were force-closed: new dials must fail.
+	if conn, dialErr := net.Dial("tcp", ln.Addr().String()); dialErr == nil {
+		_ = conn.Close()
+		t.Fatal("server still accepting connections after failed shutdown")
+	}
 }
 
 func waitUntilServing(t *testing.T, addr string) {

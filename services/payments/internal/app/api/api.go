@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -47,15 +48,15 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 
 	logger.InfoContext(ctx, "http server listening", "addr", ln.Addr().String(), "environment", cfg.Environment)
-	err = httpserver.Serve(ctx, httpserver.New(NewHandler(cfg)), ln, cfg.ShutdownTimeout)
+	err = httpserver.Serve(ctx, httpserver.New(NewHandler(cfg, logger)), ln, cfg.ShutdownTimeout)
 	logger.InfoContext(context.WithoutCancel(ctx), "http server stopped")
 	return err
 }
 
 // NewHandler builds the HTTP routes exposed by the API.
-func NewHandler(cfg config.Config) http.Handler {
+func NewHandler(cfg config.Config, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
-	health.NewHandler(2 * time.Second).Register(mux)
+	health.NewHandler(2*time.Second, logger).Register(mux)
 
 	info := Info{
 		Service:     cfg.ServiceName,

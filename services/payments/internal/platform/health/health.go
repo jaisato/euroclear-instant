@@ -1,14 +1,18 @@
 // Package health exposes Kubernetes-style liveness and readiness endpoints.
 //
 // /livez reports that the process is running; /readyz runs every registered
-// dependency check (PostgreSQL, Redis, Temporal...) and returns 503 when any
-// of them fails so the pod is removed from load balancing.
+// dependency check (PostgreSQL, Redis, Temporal...) concurrently and returns
+// 503 when any of them fails so the pod is removed from load balancing.
+// Failure details are logged, never returned: the endpoints are
+// unauthenticated and errors may contain hostnames or DSNs.
 package health
 
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -46,12 +50,17 @@ type Report struct {
 // Handler serves /livez and /readyz.
 type Handler struct {
 	timeout  time.Duration
+	logger   *slog.Logger
 	checkers []Checker
 }
 
-// NewHandler creates a Handler whose readiness checks share the given timeout.
-func NewHandler(timeout time.Duration, checkers ...Checker) *Handler {
-	return &Handler{timeout: timeout, checkers: checkers}
+// NewHandler creates a Handler whose readiness checks share the given
+// timeout. A nil logger discards failure details.
+func NewHandler(timeout time.Duration, logger *slog.Logger, checkers ...Checker) *Handler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &Handler{timeout: timeout, logger: logger, checkers: checkers}
 }
 
 // Register mounts the endpoints on mux.
@@ -68,11 +77,21 @@ func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
 
+	// Run checks concurrently so one slow dependency cannot consume the
+	// whole budget and cause false failures for the others.
+	errs := make([]error, len(h.checkers))
+	var wg sync.WaitGroup
+	for i, c := range h.checkers {
+		wg.Go(func() { errs[i] = c.Check(ctx) })
+	}
+	wg.Wait()
+
 	report := Report{Status: StatusOK, Checks: make(map[string]string, len(h.checkers))}
 	code := http.StatusOK
-	for _, c := range h.checkers {
-		if err := c.Check(ctx); err != nil {
-			report.Checks[c.Name()] = err.Error()
+	for i, c := range h.checkers {
+		if errs[i] != nil {
+			h.logger.WarnContext(ctx, "readiness check failed", "check", c.Name(), "error", errs[i])
+			report.Checks[c.Name()] = StatusUnavailable
 			report.Status = StatusUnavailable
 			code = http.StatusServiceUnavailable
 			continue

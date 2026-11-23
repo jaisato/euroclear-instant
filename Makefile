@@ -15,14 +15,18 @@ help: ## Show this help
 .PHONY: setup
 setup: ## Install console dependencies and pre-commit hooks
 	cd $(CONSOLE) && npm ci
-	command -v pre-commit >/dev/null && pre-commit install --hook-type pre-commit --hook-type commit-msg || echo "pre-commit not installed (pipx install pre-commit)"
+	@if command -v pre-commit >/dev/null; then \
+	  pre-commit install --hook-type pre-commit --hook-type commit-msg; \
+	else \
+	  echo "pre-commit not installed (pipx install pre-commit)"; \
+	fi
 
 ##@ Quality
 .PHONY: lint lint-go lint-rust lint-web
 lint: lint-go lint-rust lint-web ## Lint every component
 
 lint-go: ## gofmt + go vet (payments)
-	cd $(PAYMENTS) && test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
+	@cd $(PAYMENTS) && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
 	cd $(PAYMENTS) && go vet ./...
 
 lint-rust: ## rustfmt + clippy (vop)
@@ -48,7 +52,7 @@ test-web: ## Vitest suite
 cover: cover-go cover-rust cover-web ## Enforce >=95% line coverage per component
 
 cover-go: ## Go coverage gate (excludes cmd/*/main.go wiring)
-	cd $(PAYMENTS) && go test -race -covermode=atomic -coverpkg=./... -coverprofile=cover.out ./... >/dev/null
+	cd $(PAYMENTS) && go test -race -covermode=atomic -coverpkg=./... -coverprofile=cover.out ./...
 	cd $(PAYMENTS) && grep -v -E '/cmd/[^/]+/main\.go:' cover.out > cover.gate.out
 	@cd $(PAYMENTS) && total=$$(go tool cover -func=cover.gate.out | awk '/^total:/ {sub("%","",$$3); print $$3}'); \
 	  echo "Go coverage: $${total}% (min $(COVERAGE_MIN)%)"; \
@@ -61,8 +65,14 @@ cover-web: ## Vitest coverage gate (thresholds in vitest.config.ts)
 	cd $(CONSOLE) && npm run test:coverage
 
 ##@ Build
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+GO_LDFLAGS := -s -w \
+  -X github.com/jaisato/euroclear-instant/services/payments/internal/version.Version=$(VERSION) \
+  -X github.com/jaisato/euroclear-instant/services/payments/internal/version.Commit=$(COMMIT)
+
 .PHONY: build
 build: ## Build all binaries and the console
-	cd $(PAYMENTS) && CGO_ENABLED=0 go build -trimpath -o bin/ ./cmd/...
+	cd $(PAYMENTS) && CGO_ENABLED=0 go build -trimpath -ldflags "$(GO_LDFLAGS)" -o bin/ ./cmd/...
 	$(CARGO) build --workspace --release
 	cd $(CONSOLE) && npm run build

@@ -18,21 +18,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(cfg.listen_addr).await?;
     tracing::info!(service = SERVICE_NAME, addr = %cfg.listen_addr, env = %cfg.environment, "http server listening");
 
-    serve(listener, app(cfg.environment), shutdown_signal()).await?;
+    serve(
+        listener,
+        app(cfg.environment),
+        shutdown_signal(),
+        cfg.shutdown_timeout,
+    )
+    .await?;
     tracing::info!(service = SERVICE_NAME, "http server stopped");
     Ok(())
 }
 
+/// Resolves on SIGINT or SIGTERM. If a handler cannot be installed, that
+/// source is ignored (never resolves) instead of triggering an instant
+/// shutdown right after startup.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(%err, "failed to install SIGINT handler");
+            std::future::pending::<()>().await;
+        }
     };
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => {
+                tracing::error!(%err, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
         }
     };
     #[cfg(not(unix))]
@@ -42,4 +58,5 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
+    tracing::info!(service = SERVICE_NAME, "shutdown signal received");
 }

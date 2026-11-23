@@ -31,11 +31,11 @@ exec docker run --rm "${TTY_FLAGS[@]}" \
   "${RUST_IMAGE}" bash -c '
     set -e
     export PATH=/cargo/bin:$PATH
-    if [ ! -x /cargo/bin/rustup ]; then
-      curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none >/dev/null
-    fi
-    if [ "$1" = "llvm-cov" ] && ! command -v cargo-llvm-cov >/dev/null; then
-      cargo install cargo-llvm-cov --locked --quiet
-    fi
+    # The image ships rustup; with RUSTUP_HOME on the volume, rust-toolchain.toml
+    # installs the pinned toolchain + components there on first use.
+    case "$1" in
+      llvm-cov|deny)
+        command -v "cargo-$1" >/dev/null || cargo install "cargo-$1" --locked --quiet ;;
+    esac
     exec cargo "$@"
   ' cargo "$@"

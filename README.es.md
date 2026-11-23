@@ -28,8 +28,8 @@ con consistencia contable estricta, idempotencia, tolerancia a fallos y latencia
 | `services/payments` | Go | API de pagos, workers de Temporal, ledger de doble entrada, ISO 20022, banco simulado, consumidores de fraude y reconciliación |
 | `services/vop` | Rust (axum/tokio) | Motor de coincidencia de nombres EPC VoP y cribado previo de sanciones |
 | `services/console` | Next.js + TypeScript | Simulador de transferencias, inyector de fallos bancarios y visor de auditoría del ledger |
-| `deploy/` | Docker Compose, Helm | Entorno local (WSL2) y charts de producción para k3s |
-| `infra/` | OpenTofu | Servidor Hetzner, Cloudflare Tunnel, DNS y Access |
+| `deploy/` _(planificado)_ | Docker Compose, Helm | Entorno local (WSL2) y charts de producción para k3s |
+| `infra/` _(planificado)_ | OpenTofu | Servidor Hetzner, Cloudflare Tunnel, DNS y Access |
 
 ## Inicio rápido
 

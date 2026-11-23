@@ -36,7 +36,7 @@ func (b *syncBuffer) String() string {
 }
 
 func TestNewHandlerServesInfoAndHealth(t *testing.T) {
-	h := api.NewHandler(config.Config{ServiceName: api.ServiceName, Environment: "test"})
+	h := api.NewHandler(config.Config{ServiceName: api.ServiceName, Environment: "test"}, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
@@ -77,7 +77,14 @@ func TestRunServesUntilContextCancelled(t *testing.T) {
 		done <- api.Run(ctx, func(string) string { return "" }, &logs, listen)
 	}()
 
-	addr := <-addrCh
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("run exited before listening: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for listener")
+	}
 	var resp *http.Response
 	var err error
 	for range 100 {

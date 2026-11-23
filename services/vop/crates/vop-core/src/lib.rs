@@ -63,6 +63,9 @@ impl fmt::Display for MatchOutcome {
 #[error("unknown VoP outcome code: {0:?}")]
 pub struct UnknownOutcome(pub String);
 
+/// Lenient parsing for human/config input (case-insensitive, trimmed).
+/// Wire payloads use serde, which is intentionally strict: the EPC API
+/// mandates exact upper-case codes.
 impl FromStr for MatchOutcome {
     type Err = UnknownOutcome;
 
