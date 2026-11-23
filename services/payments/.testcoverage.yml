@@ -10,10 +10,10 @@ threshold:
 exclude:
   paths:
     # Thin process entrypoints: signal handling + exit codes only.
-    - /cmd/[^/]+/main\.go$
+    - (^|/)cmd/[^/]+/main\.go$
     # Generated code (protobuf, sqlc, mockgen outputs).
     - \.pb\.go$
-    - /internal/gen/
-    - /mock_[^/]+\.go$
+    - (^|/)internal/gen/
+    - (^|/)mock_[^/]+\.go$
     # Test helpers.
-    - /internal/testutil/
+    - (^|/)internal/testutil/
