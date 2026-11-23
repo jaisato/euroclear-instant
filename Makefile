@@ -6,9 +6,11 @@ PAYMENTS := services/payments
 CONSOLE  := services/console
 CARGO    := ./scripts/cargo.sh
 COVERAGE_MIN ?= 95
-# Keep in sync with .github/workflows/ci.yml
+# Keep in sync with .github/workflows/ci.yml (COVERAGE_MIN is also set in
+# services/payments/.testcoverage.yml and services/console/vitest.config.ts).
 GOLANGCI_LINT_VERSION    := v2.15.0
 GO_TEST_COVERAGE_VERSION := v2.23.0
+GOVULNCHECK_VERSION      := v1.10.0
 GITLEAKS_VERSION         := v8.30.0
 
 ##@ General
@@ -46,10 +48,13 @@ lint-rust: ## rustfmt + clippy + cargo-deny (vop)
 lint-web: ## eslint + tsc (console)
 	cd $(CONSOLE) && npm run lint && npm run typecheck
 
-.PHONY: secrets
+.PHONY: secrets vuln
 secrets: ## Scan git history for leaked secrets (gitleaks)
 	docker run --rm -v "$(CURDIR):/repo" -w /repo ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION) \
 	  git --redact --verbose --config .gitleaks.toml .
+
+vuln: ## Go vulnerability scan (govulncheck)
+	cd $(PAYMENTS) && go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 .PHONY: test test-go test-rust test-web
 test: test-go test-rust test-web ## Run all tests
@@ -70,8 +75,8 @@ cover-go: ## Go coverage gate (config in .testcoverage.yml)
 	cd $(PAYMENTS) && go test -race -covermode=atomic -coverpkg=./... -coverprofile=cover.out ./...
 	cd $(PAYMENTS) && go run github.com/vladopajic/go-test-coverage/v2@$(GO_TEST_COVERAGE_VERSION) --config=.testcoverage.yml
 
-cover-rust: ## Rust coverage gate (excludes main.rs wiring)
-	$(CARGO) llvm-cov --workspace --ignore-filename-regex 'main\.rs$$' --fail-under-lines $(COVERAGE_MIN) --summary-only
+cover-rust: ## Rust coverage gate (excludes src/main.rs wiring)
+	$(CARGO) llvm-cov --workspace --locked --ignore-filename-regex '/src/main\.rs$$' --fail-under-lines $(COVERAGE_MIN) --summary-only
 
 cover-web: ## Vitest coverage gate (thresholds in vitest.config.ts)
 	cd $(CONSOLE) && npm run test:coverage

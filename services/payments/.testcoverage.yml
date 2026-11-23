@@ -1,4 +1,5 @@
 # Coverage gate for the payments module (see ADR-0007).
+# Keep `total` in sync with COVERAGE_MIN in .github/workflows/ci.yml and the Makefile.
 # Run: go run github.com/vladopajic/go-test-coverage/v2@v2.23.0 --config=.testcoverage.yml
 profile: cover.out
 
@@ -9,9 +10,10 @@ threshold:
 exclude:
   paths:
     # Thin process entrypoints: signal handling + exit codes only.
-    - cmd/[^/]+/main\.go$
-    # Generated code.
-    - _gen\.go$
+    - /cmd/[^/]+/main\.go$
+    # Generated code (protobuf, sqlc, mockgen outputs).
     - \.pb\.go$
+    - /internal/gen/
+    - /mock_[^/]+\.go$
     # Test helpers.
-    - internal/testutil/
+    - /internal/testutil/

@@ -2,7 +2,7 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Lockfiles contain integrity hashes, not secrets"
 paths = [
   '''services/console/package-lock\.json''',
