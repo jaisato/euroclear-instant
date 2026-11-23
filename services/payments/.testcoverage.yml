@@ -1,0 +1,17 @@
+# Coverage gate for the payments module (see ADR-0007).
+# Run: go run github.com/vladopajic/go-test-coverage/v2@v2.23.0 --config=.testcoverage.yml
+profile: cover.out
+
+threshold:
+  # Every package contributes to a single total that must stay >= 95 %.
+  total: 95
+
+exclude:
+  paths:
+    # Thin process entrypoints: signal handling + exit codes only.
+    - cmd/[^/]+/main\.go$
+    # Generated code.
+    - _gen\.go$
+    - \.pb\.go$
+    # Test helpers.
+    - internal/testutil/

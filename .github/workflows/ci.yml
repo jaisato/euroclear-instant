@@ -1,0 +1,207 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  COVERAGE_MIN: 95
+  GOLANGCI_LINT_VERSION: v2.15.0
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      rust: ${{ steps.filter.outputs.rust }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            shared: &shared
+              - '.github/workflows/ci.yml'
+              - 'Makefile'
+            go:
+              - *shared
+              - 'services/payments/**'
+            rust:
+              - *shared
+              - 'services/vop/**'
+            web:
+              - *shared
+              - 'services/console/**'
+
+  pr-title:
+    name: Conventional PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  go:
+    name: Go (payments)
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/payments
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: services/payments/go.mod
+          cache-dependency-path: services/payments/go.mod
+      - name: go mod tidy is clean
+        run: go mod tidy -diff
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: services/payments
+      - name: Test (race + coverage)
+        run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=cover.out ./...
+      - name: Coverage gate (>= 95% lines, main wiring excluded)
+        run: go run github.com/vladopajic/go-test-coverage/v2@v2.23.0 --config=.testcoverage.yml
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Go coverage"
+            echo '```'
+            go tool cover -func=cover.out | tail -n 15
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  rust:
+    name: Rust (vop)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/vop
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/vop
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-deny
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test + coverage gate (>= 95% lines, main.rs excluded)
+        run: |
+          cargo llvm-cov --workspace --locked \
+            --ignore-filename-regex 'main\.rs$' \
+            --fail-under-lines "$COVERAGE_MIN" \
+            --summary-only | tee coverage.txt
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Rust coverage"
+            echo '```'
+            cat coverage.txt 2>/dev/null | tail -n 8
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: cargo-deny (advisories, licenses, bans, sources)
+        run: cargo deny --locked check
+
+  web:
+    name: TypeScript (console)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/console
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/console/package-lock.json
+      - run: npm ci
+      - name: eslint
+        run: npm run lint
+      - name: tsc
+        run: npm run typecheck
+      - name: Test + coverage gate (thresholds in vitest.config.ts)
+        run: npm run test:coverage
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Console coverage"
+            echo '```json'
+            jq '.total | map_values(.pct)' coverage/coverage-summary.json 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Production build
+        run: npm run build
+      - name: npm audit (production deps)
+        run: npm audit --omit=dev --audit-level=high
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/gitleaks/gitleaks:v8.30.0 \
+            git --redact --verbose --config .gitleaks.toml .
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [changes, pr-title, go, rust, web, security]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required jobs succeeded or were skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' > /dev/null

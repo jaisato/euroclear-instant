@@ -1,0 +1,11 @@
+# gitleaks configuration: default rules plus project allowlist.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Lockfiles contain integrity hashes, not secrets"
+paths = [
+  '''services/console/package-lock\.json''',
+  '''services/vop/Cargo\.lock''',
+  '''services/payments/go\.sum''',
+]
