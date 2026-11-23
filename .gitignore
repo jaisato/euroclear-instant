@@ -1,0 +1,58 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Environment & secrets (never commit real values)
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+*.age
+!*.sops.*
+
+# Go
+services/payments/bin/
+*.test
+cover.out
+coverage.out
+cover.*.out
+*.coverprofile
+
+# Rust
+services/vop/target/
+**/*.profraw
+lcov.info
+
+# Node / Next.js
+node_modules/
+services/console/.next/
+services/console/out/
+services/console/coverage/
+services/console/next-env.d.ts
+services/console/test-results/
+services/console/playwright-report/
+*.tsbuildinfo
+npm-debug.log*
+
+# Infra
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl.bak
+kubeconfig*
+
+# Test / load artifacts
+tests/**/results/
+artifacts/

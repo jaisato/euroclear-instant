@@ -1,0 +1,24 @@
+name: Feature
+description: A new capability for the payments engine, VoP service, console or platform.
+labels: [feature]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: Business or regulatory context (IPR 2024/886, SCT Inst rulebook, VoP...).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable outcomes, invariants and tests that prove it works.
+    validations:
+      required: true

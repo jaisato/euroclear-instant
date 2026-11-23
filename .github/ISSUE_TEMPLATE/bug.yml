@@ -1,0 +1,23 @@
+name: Bug
+description: Something behaves incorrectly (ledger drift, duplicate payment, wrong VoP outcome...).
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include EndToEndId / Idempotency-Key / trace id when relevant.
+    validations:
+      required: true
