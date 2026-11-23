@@ -46,7 +46,7 @@ services:
       disable: true
 
   console:
-    image: node:24-alpine
+    image: node:26-alpine
     build: !reset null
     working_dir: /app
     environment:
