@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+contracts/iso20022/xsd/*.xsd linguist-vendored
+services/console/package-lock.json linguist-generated
+services/vop/Cargo.lock linguist-generated
+services/payments/go.sum linguist-generated

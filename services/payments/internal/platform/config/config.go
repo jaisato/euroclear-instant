@@ -1,0 +1,71 @@
+// Package config loads runtime configuration for payments binaries from
+// environment variables, applying safe defaults for local development.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+)
+
+// Default values used when the corresponding environment variable is unset.
+const (
+	DefaultEnvironment     = "local"
+	DefaultHTTPAddr        = ":8080"
+	DefaultShutdownTimeout = 15 * time.Second
+)
+
+// Getenv abstracts os.Getenv so configuration loading is deterministic in tests.
+type Getenv func(key string) string
+
+// Config holds the settings shared by every payments binary.
+type Config struct {
+	ServiceName     string
+	Environment     string
+	HTTPAddr        string
+	ShutdownTimeout time.Duration
+	LogLevel        slog.Level
+}
+
+// Load builds the configuration for the named service.
+//
+// Recognised variables: APP_ENV, HTTP_ADDR, SHUTDOWN_TIMEOUT (Go duration)
+// and LOG_LEVEL (debug, info, warn, error).
+func Load(service string, getenv Getenv) (Config, error) {
+	if strings.TrimSpace(service) == "" {
+		return Config{}, errors.New("config: service name is required")
+	}
+
+	cfg := Config{
+		ServiceName:     service,
+		Environment:     valueOr(getenv("APP_ENV"), DefaultEnvironment),
+		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
+		ShutdownTimeout: DefaultShutdownTimeout,
+		LogLevel:        slog.LevelInfo,
+	}
+
+	if raw := strings.TrimSpace(getenv("SHUTDOWN_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("config: invalid SHUTDOWN_TIMEOUT %q: must be a positive duration", raw)
+		}
+		cfg.ShutdownTimeout = d
+	}
+
+	if raw := strings.TrimSpace(getenv("LOG_LEVEL")); raw != "" {
+		if err := cfg.LogLevel.UnmarshalText([]byte(raw)); err != nil {
+			return Config{}, fmt.Errorf("config: invalid LOG_LEVEL %q: %w", raw, err)
+		}
+	}
+
+	return cfg, nil
+}
+
+func valueOr(value, fallback string) string {
+	if v := strings.TrimSpace(value); v != "" {
+		return v
+	}
+	return fallback
+}
