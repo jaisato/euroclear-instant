@@ -81,6 +81,38 @@ cover-rust: ## Rust coverage gate (excludes src/main.rs wiring)
 cover-web: ## Vitest coverage gate (thresholds in vitest.config.ts)
 	cd $(CONSOLE) && npm run test:coverage
 
+##@ Local environment (Docker Compose)
+COMPOSE     := docker compose -f deploy/compose/compose.yaml
+COMPOSE_DEV := $(COMPOSE) -f deploy/compose/compose.dev.yaml
+
+.PHONY: up up-infra up-ci dev down reset ps logs smoke
+up: ## Full stack: infra + apps + observability (built images)
+	$(COMPOSE) --profile infra --profile apps --profile obs up -d --build --wait --wait-timeout 600
+
+up-infra: ## Infrastructure only (Postgres, Redis, Redpanda, Temporal)
+	$(COMPOSE) --profile infra up -d --wait --wait-timeout 300
+
+up-ci: ## infra + apps (no obs), used by CI
+	$(COMPOSE) --profile infra --profile apps up -d --build --wait --wait-timeout 600
+
+dev: ## Infra in containers + apps with hot reload (Ctrl+C to stop apps)
+	$(COMPOSE_DEV) --profile infra --profile apps up --build
+
+down: ## Stop every service (keeps volumes)
+	$(COMPOSE) --profile infra --profile apps --profile obs --profile chaos down --remove-orphans
+
+reset: ## Stop everything and DELETE local volumes (databases, topics)
+	$(COMPOSE_DEV) --profile infra --profile apps --profile obs --profile chaos down -v --remove-orphans
+
+ps: ## Service status
+	$(COMPOSE) --profile infra --profile apps --profile obs --profile chaos ps
+
+logs: ## Follow logs (S=service to filter)
+	$(COMPOSE) --profile infra --profile apps --profile obs --profile chaos logs -f --tail=200 $(S)
+
+smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
+	./scripts/smoke.sh $(if $(OBS),--with-obs,)
+
 ##@ Build
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)

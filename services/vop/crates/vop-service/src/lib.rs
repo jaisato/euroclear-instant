@@ -7,8 +7,16 @@ pub mod config;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, io, time::Duration};
-use tokio::net::TcpListener;
+use std::{
+    future::Future,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 use tower_http::timeout::TimeoutLayer;
 
 /// Name reported in logs, traces and `/v1/info`.
@@ -115,12 +123,59 @@ pub async fn serve(
         })
 }
 
+/// Probes `GET path` on `addr` over plain HTTP/1.1 and succeeds only on a
+/// 2xx status. Used by the `healthcheck` subcommand, since the distroless
+/// runtime image has no shell or curl.
+pub async fn probe(addr: SocketAddr, path: &str, timeout: Duration) -> io::Result<()> {
+    let attempt = async {
+        let mut stream = TcpStream::connect(addr).await?;
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await?;
+        let mut head = [0_u8; 12];
+        stream.read_exact(&mut head).await?;
+        Ok::<_, io::Error>(head)
+    };
+    let head = tokio::time::timeout(timeout, attempt)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "healthcheck timed out"))??;
+
+    // Expect an HTTP/1.x status line: "HTTP/1.1 200".
+    let is_http1 = head.starts_with(b"HTTP/1.") && head[8] == b' ';
+    let status = &head[9..12];
+    let is_2xx = status[0] == b'2' && status[1].is_ascii_digit() && status[2].is_ascii_digit();
+    if is_http1 && is_2xx {
+        Ok(())
+    } else if is_http1 {
+        Err(io::Error::other(format!(
+            "healthcheck got HTTP {}",
+            String::from_utf8_lossy(status)
+        )))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "healthcheck got non-HTTP response",
+        ))
+    }
+}
+
+/// Address the healthcheck should target: maps wildcard binds (`0.0.0.0`,
+/// `[::]`) to the matching loopback address and keeps explicit bind IPs.
+#[must_use]
+pub fn healthcheck_addr(listen_addr: SocketAddr) -> SocketAddr {
+    let ip = match listen_addr.ip() {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        explicit => explicit,
+    };
+    SocketAddr::new(ip, listen_addr.port())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
 
     async fn get_json<T: serde::de::DeserializeOwned>(path: &str) -> (StatusCode, T) {
@@ -241,5 +296,85 @@ mod tests {
             .expect_err("must time out draining");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         in_flight.abort();
+    }
+
+    async fn spawn(router: Router) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve(
+            listener,
+            router,
+            async {
+                let _ = rx.await;
+            },
+            Duration::from_secs(1),
+        ));
+        (addr, tx)
+    }
+
+    #[tokio::test]
+    async fn probe_succeeds_on_2xx() {
+        let (addr, _stop) = spawn(app("test")).await;
+        probe(addr, "/livez", Duration::from_secs(1))
+            .await
+            .expect("healthy");
+    }
+
+    #[tokio::test]
+    async fn probe_fails_on_non_2xx() {
+        let (addr, _stop) = spawn(app("test")).await;
+        let err = probe(addr, "/missing", Duration::from_secs(1))
+            .await
+            .expect_err("404 is unhealthy");
+        assert!(err.to_string().contains("HTTP 404"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn probe_fails_when_nothing_listens() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener);
+        assert!(probe(addr, "/livez", Duration::from_secs(1)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn probe_times_out_on_slow_endpoint() {
+        let (addr, _stop) = spawn(slow_router(Duration::from_secs(5))).await;
+        let err = probe(addr, "/slow", Duration::from_millis(50))
+            .await
+            .expect_err("must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_non_http_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let peer = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            sock.write_all(b"GARBAGE! 200\r\n").await.expect("write");
+        });
+        let err = probe(addr, "/livez", Duration::from_secs(1))
+            .await
+            .expect_err("must reject non-HTTP");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        peer.await.expect("join");
+    }
+
+    #[test]
+    fn healthcheck_addr_maps_wildcards_and_preserves_explicit_ips() {
+        assert_eq!(
+            healthcheck_addr("0.0.0.0:8081".parse().expect("addr")),
+            "127.0.0.1:8081".parse().expect("addr")
+        );
+        assert_eq!(
+            healthcheck_addr("[::]:8081".parse().expect("addr")),
+            "[::1]:8081".parse().expect("addr")
+        );
+        assert_eq!(
+            healthcheck_addr("127.0.0.2:9000".parse().expect("addr")),
+            "127.0.0.2:9000".parse().expect("addr")
+        );
     }
 }
