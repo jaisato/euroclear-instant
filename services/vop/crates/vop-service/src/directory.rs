@@ -288,7 +288,9 @@ impl PayeeDirectory for SimulatedDirectory {
         let slow_delay = self.slow_delay;
 
         Box::pin(async move {
-            if bic.as_deref() == Some(FAULT_UNAVAILABLE_BIC) || iban == FAULT_UNAVAILABLE_IBAN {
+            let fault_unavail_iban = iban == FAULT_UNAVAILABLE_IBAN
+                && (bic.is_none() || bic.as_deref() == Some(FAULT_UNAVAILABLE_BIC));
+            if bic.as_deref() == Some(FAULT_UNAVAILABLE_BIC) || fault_unavail_iban {
                 return Err(DirectoryError::PspUnavailable(
                     "simulated responding PSP 503".into(),
                 ));
@@ -309,14 +311,25 @@ impl PayeeDirectory for SimulatedDirectory {
 }
 
 /// Computes the PSP routing key used to isolate circuit breakers per bank.
-/// Uses the explicit BIC when present, otherwise the IBAN country + bank code
-/// prefix (`iban[0..8]`).
+///
+/// - When an explicit BIC is present, normalises 8-character BICs to 11
+///   characters (`+ "XXX"`) so head-office aliases share a single breaker.
+/// - Otherwise derives `country + bank_code` by stripping the per-account
+///   Mod-97 check digits (`iban[2..4]`), so accounts at the same bank share a
+///   single circuit breaker regardless of individual check digits.
 #[must_use]
 pub fn psp_routing_key(canonical_iban: &str, canonical_bic: Option<&str>) -> String {
     if let Some(bic) = canonical_bic {
-        return bic.to_owned();
+        return if bic.len() == 8 {
+            format!("{bic}XXX")
+        } else {
+            bic.to_owned()
+        };
     }
-    canonical_iban.chars().take(8).collect()
+    if canonical_iban.len() >= 8 {
+        return format!("{}{}", &canonical_iban[0..2], &canonical_iban[4..8]);
+    }
+    canonical_iban.to_owned()
 }
 
 #[cfg(test)]
@@ -429,13 +442,25 @@ mod tests {
         });
         assert!(dir.lookup("PT50000201231234567890154", None).await.is_ok());
 
+        // Foreign BIC with FAULT_UNAVAILABLE_IBAN must NOT fault/poison another bank.
+        assert_eq!(
+            dir.lookup(FAULT_UNAVAILABLE_IBAN, Some("COBADEFFXXX"))
+                .await
+                .expect_err("not found"),
+            DirectoryError::AccountNotFound
+        );
+
         assert_eq!(
             psp_routing_key("ES7921000813610123456789", Some("CAIXESBBXXX")),
             "CAIXESBBXXX"
         );
         assert_eq!(
-            psp_routing_key("ES7921000813610123456789", None),
-            "ES792100"
+            psp_routing_key("ES7921000813610123456789", Some("CAIXESBB")),
+            "CAIXESBBXXX"
         );
+        // Accounts at the same bank (2100) share routing key "ES2100" despite different check digits.
+        assert_eq!(psp_routing_key("ES7921000813610123456789", None), "ES2100");
+        assert_eq!(psp_routing_key("ES9121000418450200051332", None), "ES2100");
+        assert_eq!(psp_routing_key("SHORT", None), "SHORT");
     }
 }

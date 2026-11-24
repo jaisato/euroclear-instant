@@ -54,16 +54,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/VerifyResponse"
         "400":
-          description: Malformed JSON payload
+          $ref: "#/components/responses/Problem"
+        "408":
+          description: Request exceeded outer HTTP request timeout
         "413":
-          description: Payload exceeds 16 KiB limit
+          $ref: "#/components/responses/Problem"
+        "415":
+          $ref: "#/components/responses/Problem"
         "422":
-          description: Invalid IBAN, BIC or party_name
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
+          $ref: "#/components/responses/Problem"
 components:
+  responses:
+    Problem:
+      description: "RFC 9457 Problem Details error response (Cache-Control: no-store)"
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
   schemas:
     VerifyRequest:
       type: object
@@ -76,14 +88,15 @@ components:
         party_name:
           type: string
           minLength: 1
-          maxLength: 256
+          maxLength: 140
+          description: Payee name (1..140 Unicode characters, matching ISO 20022 Max140Text)
         party_type:
           type: string
           enum: [natural_person, legal_entity]
           default: natural_person
         bic:
           type: string
-          description: Optional responding PSP BIC (ISO 9362 8 or 11 chars)
+          description: Optional responding PSP BIC (ISO 9362 8 or 11 chars; country must match IBAN)
     VerifyResponse:
       type: object
       required:
@@ -98,7 +111,7 @@ components:
         reason_code:
           type: string
           enum:
-            [MATCH, CLOSE_MATCH, NO_MATCH, ACCOUNT_NOT_FOUND, ACCOUNT_CLOSED, PSP_TIMEOUT, PSP_UNAVAILABLE, CIRCUIT_OPEN]
+            [MATCH, CLOSE_MATCH, NO_MATCH, NOT_POSSIBLE, ACCOUNT_NOT_FOUND, ACCOUNT_CLOSED, PSP_TIMEOUT, PSP_UNAVAILABLE, CIRCUIT_OPEN]
         requires_acknowledgement:
           type: boolean
         degraded:
@@ -110,6 +123,7 @@ components:
           type: number
           minimum: 0
           maximum: 1
+          description: Similarity score; returned ONLY on MTCH and CMTC (omitted on NMTC and NOAP to prevent enumeration).
         latency_us:
           type: integer
           minimum: 0

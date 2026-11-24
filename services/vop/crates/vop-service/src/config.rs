@@ -47,6 +47,9 @@ pub enum ConfigError {
     /// `VOP_CB_FAILURE_THRESHOLD` is not a positive integer.
     #[error("invalid VOP_CB_FAILURE_THRESHOLD {0:?}: expected a positive integer")]
     InvalidFailureThreshold(String),
+    /// `VOP_CALL_TIMEOUT` must be strictly shorter than the outer HTTP request timeout.
+    #[error("invalid VOP_CALL_TIMEOUT {0:?}: must be less than REQUEST_TIMEOUT ({1:?})")]
+    CallTimeoutTooLong(Duration, Duration),
 }
 
 impl Config {
@@ -71,6 +74,12 @@ impl Config {
             None => DEFAULT_CALL_TIMEOUT,
             Some(raw) => parse_duration("VOP_CALL_TIMEOUT", &raw)?,
         };
+        if call_timeout >= crate::REQUEST_TIMEOUT {
+            return Err(ConfigError::CallTimeoutTooLong(
+                call_timeout,
+                crate::REQUEST_TIMEOUT,
+            ));
+        }
         let open_cooldown = match value("VOP_CB_OPEN_COOLDOWN") {
             None => DEFAULT_OPEN_COOLDOWN,
             Some(raw) => parse_duration("VOP_CB_OPEN_COOLDOWN", &raw)?,
@@ -207,6 +216,10 @@ mod tests {
         assert!(
             Config::from_env(source(&[("VOP_CALL_TIMEOUT", "0ms")])).is_err(),
             "zero call timeout must fail"
+        );
+        assert_eq!(
+            Config::from_env(source(&[("VOP_CALL_TIMEOUT", "10s")])).expect_err("too long"),
+            ConfigError::CallTimeoutTooLong(Duration::from_secs(10), crate::REQUEST_TIMEOUT)
         );
         assert!(
             Config::from_env(source(&[("VOP_CB_OPEN_COOLDOWN", "bad")])).is_err(),

@@ -70,6 +70,8 @@ func TestLoadErrors(t *testing.T) {
 		"unparseable timeout":       {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "soon"}, wantErr: "invalid SHUTDOWN_TIMEOUT"},
 		"non-positive timeout":      {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, wantErr: "invalid SHUTDOWN_TIMEOUT"},
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
+		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
+		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},
 		"negative timeout rejected": {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "-1s"}, wantErr: "positive duration"},
 	}

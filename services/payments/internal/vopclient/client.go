@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -25,6 +26,22 @@ const maxResponseBytes = 32 << 10 // 32 KiB
 // ErrValidation indicates the VoP service rejected the request as malformed
 // (HTTP 400 or 422); callers should surface this rather than degrading to NOAP.
 var ErrValidation = errors.New("vopclient: validation error")
+
+// ValidationError wraps ErrValidation with the sanitized upstream detail so
+// callers can inspect Detail via errors.As without fragile string stripping.
+type ValidationError struct {
+	Detail string
+}
+
+// Error formats the validation error.
+func (e *ValidationError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrValidation.Error(), e.Detail)
+}
+
+// Unwrap allows errors.Is(err, ErrValidation).
+func (e *ValidationError) Unwrap() error {
+	return ErrValidation
+}
 
 // PartyType distinguishes individuals from legal entities.
 type PartyType string
@@ -78,26 +95,43 @@ type Client struct {
 	http    *http.Client
 }
 
-// New constructs a VoP HTTP client targeting baseURL with the given timeout.
-// If timeout <= 0, DefaultTimeout is used.
+// New constructs a VoP HTTP client targeting baseURL with a dedicated pooled
+// transport, disabled redirects, and the given timeout (DefaultTimeout if <= 0).
 func New(baseURL string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+	}
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: timeout},
+		http: &http.Client{
+			Timeout:   timeout,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
 // Verify calls POST /v1/vop/verify on vop-service.
 //
 // In accordance with ADR-0004 (degraded VoP mode), transport failures,
-// timeouts, 5xx responses and malformed upstream replies degrade cleanly to
-// OutcomeNotPossible ("NOAP") with Degraded=true and RequiresAcknowledgement=true,
-// preserving the payer warning without breaking payment availability.
-// Explicit 4xx validation rejections and caller context cancellation return an
-// error instead of degrading.
+// timeouts, 5xx responses and malformed/oversized upstream replies degrade
+// cleanly to OutcomeNotPossible ("NOAP") with Degraded=true and
+// RequiresAcknowledgement=true, preserving the payer warning without breaking
+// payment availability. Explicit 4xx validation rejections and caller context
+// cancellation return an error instead of degrading.
 func (c *Client) Verify(ctx context.Context, req VerifyRequest) (VerifyResponse, error) {
 	started := time.Now()
 	if req.PartyType == "" {
@@ -118,24 +152,20 @@ func (c *Client) Verify(ctx context.Context, req VerifyRequest) (VerifyResponse,
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		// Propagate explicit caller cancellation; degrade on timeouts and transport errors.
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return VerifyResponse{}, ctx.Err()
-		}
-		if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
-			return degradedNOAP("VOP_SERVICE_TIMEOUT", started), nil
-		}
-		return degradedNOAP("VOP_SERVICE_UNAVAILABLE", started), nil
+		return classifyTransportErr(ctx, err, started)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return degradedNOAP("VOP_SERVICE_UNAVAILABLE", started), nil
+		return classifyTransportErr(ctx, err, started)
+	}
+	if len(body) > maxResponseBytes {
+		return degradedNOAP("VOP_SERVICE_INVALID_RESPONSE", started), nil
 	}
 
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
-		return VerifyResponse{}, fmt.Errorf("%w: %s", ErrValidation, extractProblemDetail(body, resp.StatusCode))
+		return VerifyResponse{}, &ValidationError{Detail: extractProblemDetail(body, resp.StatusCode)}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return degradedNOAP("VOP_SERVICE_UNAVAILABLE", started), nil
@@ -145,7 +175,28 @@ func (c *Client) Verify(ctx context.Context, req VerifyRequest) (VerifyResponse,
 	if err := json.Unmarshal(body, &out); err != nil || !isKnownOutcome(out.Outcome) {
 		return degradedNOAP("VOP_SERVICE_INVALID_RESPONSE", started), nil
 	}
+	// Defense-in-depth: never expose suggested_name unless CMTC, never expose
+	// score on NMTC/NOAP, and always require acknowledgement on non-MTCH.
+	if out.Outcome != OutcomeCloseMatch {
+		out.SuggestedName = ""
+	}
+	if out.Outcome == OutcomeNoMatch || out.Outcome == OutcomeNotPossible {
+		out.Score = nil
+	}
+	if out.Outcome != OutcomeMatch {
+		out.RequiresAcknowledgement = true
+	}
 	return out, nil
+}
+
+func classifyTransportErr(ctx context.Context, err error, started time.Time) (VerifyResponse, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return VerifyResponse{}, ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || isTimeout(err) {
+		return degradedNOAP("VOP_SERVICE_TIMEOUT", started), nil
+	}
+	return degradedNOAP("VOP_SERVICE_UNAVAILABLE", started), nil
 }
 
 func degradedNOAP(reason string, started time.Time) VerifyResponse {

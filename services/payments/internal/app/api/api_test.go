@@ -444,20 +444,27 @@ func TestVoPEndpointAndRunWiring(t *testing.T) {
 		}
 	}
 
-	// Verifier returning validation error vs unexpected error.
+	// Verifier returning validation error, client cancellation, and unexpected error.
 	errHandler := api.NewHandler(config.Config{ServiceName: api.ServiceName}, nil, api.Dependencies{
 		VoP: stubVerifier{fn: func(_ context.Context, req vopclient.VerifyRequest) (vopclient.VerifyResponse, error) {
-			if req.PartyName == "ValidationErr" {
-				return vopclient.VerifyResponse{}, errors.Join(vopclient.ErrValidation, errors.New("bad name"))
+			switch req.PartyName {
+			case "TypedValErr":
+				return vopclient.VerifyResponse{}, &vopclient.ValidationError{Detail: "bad name"}
+			case "SentinelValErr":
+				return vopclient.VerifyResponse{}, errors.Join(vopclient.ErrValidation, errors.New("bad input"))
+			case "Cancelled":
+				return vopclient.VerifyResponse{}, context.Canceled
+			default:
+				return vopclient.VerifyResponse{}, errors.New("unexpected")
 			}
-			return vopclient.VerifyResponse{}, errors.New("unexpected")
 		}},
 	})
 	for _, tc := range []struct {
 		name       string
 		wantStatus int
 	}{
-		{"ValidationErr", http.StatusUnprocessableEntity},
+		{"TypedValErr", http.StatusUnprocessableEntity},
+		{"SentinelValErr", http.StatusUnprocessableEntity},
 		{"Boom", http.StatusInternalServerError},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/vop", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"`+tc.name+`"}`))
@@ -467,6 +474,14 @@ func TestVoPEndpointAndRunWiring(t *testing.T) {
 		if rec.Code != tc.wantStatus {
 			t.Fatalf("%s status = %d, want %d", tc.name, rec.Code, tc.wantStatus)
 		}
+	}
+	// Client disconnect (context.Canceled) returns cleanly without writing a 500 problem body.
+	cancelRec := httptest.NewRecorder()
+	cancelReq := httptest.NewRequest(http.MethodPost, "/v1/vop", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"Cancelled"}`))
+	cancelReq.Header.Set("Content-Type", "application/json")
+	errHandler.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Body.Len() != 0 {
+		t.Fatalf("cancelled request should not write 500 body, got %s", cancelRec.Body.String())
 	}
 
 	// Exercise Run() wiring with VOP_SERVICE_URL.
@@ -487,7 +502,14 @@ func TestVoPEndpointAndRunWiring(t *testing.T) {
 			return ln, err
 		})
 	}()
-	addr := <-addrCh
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("run exited before listening: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for listener")
+	}
 	resp, err := http.Post("http://"+addr+"/v1/vop", "application/json", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"Maria Garcia"}`))
 	if err != nil {
 		t.Fatalf("POST /v1/vop: %v", err)

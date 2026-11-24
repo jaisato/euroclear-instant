@@ -42,8 +42,9 @@ pub struct MatchResult {
     pub reason: String,
 }
 
-/// Hard input bounds protecting the <5 ms SLA against O(N*M) CPU DoS.
-const MAX_QUERY_BYTES: usize = 256;
+/// Hard input bounds protecting the <5 ms SLA against O(N*M) CPU DoS
+/// while accommodating any valid 140-character UTF-8 ISO 20022 name (<= 560 bytes).
+const MAX_QUERY_BYTES: usize = 560;
 const MAX_QUERY_TOKENS: usize = 32;
 
 /// Matches a payer-supplied `query_name` against `record` using `rules`.
@@ -499,7 +500,7 @@ mod tests {
         assert_eq!(greek.suggested_name, None);
 
         // Oversized adversarial inputs rejected cleanly.
-        let huge = "A".repeat(300);
+        let huge = "A".repeat(600);
         assert_eq!(
             match_payee(&huge, &holder, &r).outcome,
             MatchOutcome::NoMatch

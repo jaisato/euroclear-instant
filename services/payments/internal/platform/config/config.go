@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -52,6 +53,13 @@ func Load(service string, getenv Getenv) (Config, error) {
 		VOPTimeout:      DefaultVOPTimeout,
 		ShutdownTimeout: DefaultShutdownTimeout,
 		LogLevel:        slog.LevelInfo,
+	}
+
+	if cfg.VOPServiceURL != "" {
+		u, err := url.Parse(cfg.VOPServiceURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("config: invalid VOP_SERVICE_URL %q: must be an http(s) URL with host", cfg.VOPServiceURL)
+		}
 	}
 
 	if raw := strings.TrimSpace(getenv("VOP_TIMEOUT")); raw != "" {

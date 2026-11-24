@@ -49,6 +49,11 @@ paths:
       responses:
         "200":
           description: Verification completed (including degraded NOAP)
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
           content:
             application/json:
               schema:
@@ -321,11 +326,17 @@ components:
       properties:
         outcome: { type: string, enum: [MTCH, CMTC, NMTC, NOAP] }
         suggested_name: { type: string }
-        reason_code: { type: string }
+        reason_code:
+          type: string
+          description: EPC or degraded reason code (MATCH, CLOSE_MATCH, NO_MATCH, ACCOUNT_NOT_FOUND, ACCOUNT_CLOSED, PSP_TIMEOUT, PSP_UNAVAILABLE, CIRCUIT_OPEN, VOP_SERVICE_TIMEOUT, VOP_SERVICE_UNAVAILABLE, VOP_SERVICE_INVALID_RESPONSE)
         requires_acknowledgement: { type: boolean }
         degraded: { type: boolean }
         circuit_state: { type: string, enum: [closed, open, half_open] }
-        score: { type: number, minimum: 0, maximum: 1 }
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Omitted on NMTC and NOAP to prevent enumeration.
         latency_us: { type: integer, minimum: 0 }
         rules_version: { type: string }
 

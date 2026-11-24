@@ -172,16 +172,26 @@ func (h *vopHandlers) verifyPayee(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnprocessableEntity, "invalid_party_type", "party_type must be natural_person or legal_entity")
 		return
 	}
-	if bic := strings.TrimSpace(req.BIC); bic != "" {
-		if err := iso20022.ValidateBIC(bic); err != nil {
+	req.BIC = strings.TrimSpace(req.BIC)
+	if req.BIC != "" {
+		if err := iso20022.ValidateBIC(req.BIC); err != nil {
 			writeProblem(w, http.StatusUnprocessableEntity, "invalid_bic", sanitizeDetail(err))
 			return
 		}
-		req.BIC = strings.ToUpper(bic)
+		req.BIC = strings.ToUpper(req.BIC)
 	}
 
 	res, err := h.vop.Verify(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			h.logger.DebugContext(r.Context(), "vop verification cancelled by client")
+			return
+		}
+		var valErr *vopclient.ValidationError
+		if errors.As(err, &valErr) {
+			writeProblem(w, http.StatusUnprocessableEntity, "validation_error", valErr.Detail)
+			return
+		}
 		if errors.Is(err, vopclient.ErrValidation) {
 			writeProblem(w, http.StatusUnprocessableEntity, "validation_error", strings.TrimPrefix(err.Error(), "vopclient: validation error: "))
 			return
