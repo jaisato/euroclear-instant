@@ -92,6 +92,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		deps.Checkers = append(deps.Checkers, health.NewChecker("redis", dir.Ping))
 	}
 	if cfg.DatabaseURL != "" {
+		if sanctionsDir == nil {
+			if strings.EqualFold(cfg.Environment, "production") {
+				return errors.New("api: REDIS_URL is required in production when DATABASE_URL is set (sanctions pre-screening cannot be disabled)")
+			}
+			logger.WarnContext(ctx, "REDIS_URL not set; EU sanctions pre-screening is disabled in non-production mode", "environment", cfg.Environment)
+		}
 		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 		if err != nil {
 			return fmt.Errorf("api: connect postgres: %w", err)
@@ -317,6 +323,9 @@ func (h *paymentHandlers) getAccountLedger(w http.ResponseWriter, r *http.Reques
 
 func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		h.logger.DebugContext(ctx, "payment request cancelled by client")
+		return
 	case errors.Is(err, payments.ErrValidation), errors.Is(err, ledger.ErrInvalidInput), errors.Is(err, idempotency.ErrInvalidInput):
 		writeProblem(w, http.StatusUnprocessableEntity, "validation_error", sanitizeDetail(err))
 	case errors.Is(err, idempotency.ErrKeyConflict):
@@ -330,8 +339,10 @@ func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter,
 	case errors.Is(err, ledger.ErrInsufficientFunds):
 		writeProblem(w, http.StatusUnprocessableEntity, "insufficient_funds", "debtor account has insufficient available liquidity")
 	case errors.Is(err, payments.ErrSanctionsBlocked):
+		h.logger.WarnContext(ctx, "payment blocked by EU sanctions pre-screening", "reason", err.Error())
 		writeProblem(w, http.StatusForbidden, "sanctions_blocked", "payment blocked by EU sanctions pre-screening")
 	case errors.Is(err, payments.ErrSanctionsUnavailable):
+		h.logger.WarnContext(ctx, "sanctions directory unavailable during payment initiation", "error", err)
 		writeProblem(w, http.StatusServiceUnavailable, "sanctions_unavailable", "sanctions screening directory is temporarily unavailable; please retry")
 	case errors.Is(err, ledger.ErrConcurrencyConflict):
 		writeProblem(w, http.StatusServiceUnavailable, "concurrency_conflict", "ledger contention detected; please retry")

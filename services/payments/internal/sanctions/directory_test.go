@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 func TestHashIBANMatchesRustGoldenVector(t *testing.T) {
 	// Must match Rust sanctions_screener::engine::tests::hash_iban_matches_cross_language_golden_vector.
 	const want = "f06ea11a3fe02a4e522fc42873c149fa9c76dc5a41e4ee98a0fb702266cccb7a"
-	if got := sanctions.HashIBAN("es79 2100 0813 6101 2345 6789"); got != want {
+	if got := sanctions.HashIBAN("es79\t2100 0813\u00A06101 2345 6789"); got != want {
 		t.Fatalf("HashIBAN = %s, want %s", got, want)
 	}
 	if got := sanctions.Key("ES7921000813610123456789"); got != "sanc:"+want {

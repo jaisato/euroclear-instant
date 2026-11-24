@@ -559,6 +559,9 @@ func TestPaymentSanctionsHTTPResponsesAndRedisRunWiring(t *testing.T) {
 
 	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules()).WithSanctions(stubSanctions{
 		fn: func(_ context.Context, iban string) (sanctions.Result, error) {
+			if iban == debtor.IBAN {
+				return sanctions.Result{Decision: sanctions.DecisionClear, Hit: true}, nil
+			}
 			if iban == "DE89370400440532013000" {
 				return sanctions.Result{Decision: sanctions.DecisionBlocked, MatchedEntryID: "EU.9003.42", Hit: true}, nil
 			}
@@ -596,6 +599,20 @@ func TestPaymentSanctionsHTTPResponsesAndRedisRunWiring(t *testing.T) {
 	_, head, _ := ls.GetAccount(ctx, debtor.ID)
 	if head.HeldMinor != 0 || head.AvailableMinor != 50_000 {
 		t.Fatalf("expected untouched balance after blocked/unavailable, got %+v", head)
+	}
+
+	// Production mode refuses to start with DATABASE_URL and no REDIS_URL.
+	if err := api.Run(ctx, func(key string) string {
+		switch key {
+		case "APP_ENV":
+			return "production"
+		case "DATABASE_URL":
+			return "postgres://postgres:postgres@127.0.0.1:5432/ledger"
+		default:
+			return ""
+		}
+	}, &syncBuffer{}, net.Listen); err == nil || !strings.Contains(err.Error(), "REDIS_URL is required in production") {
+		t.Fatalf("expected production REDIS_URL guard, got %v", err)
 	}
 
 	// Exercise Run() wiring with both DATABASE_URL and REDIS_URL (/readyz checks both).

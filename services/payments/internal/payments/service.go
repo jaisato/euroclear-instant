@@ -403,21 +403,37 @@ func (s *Service) normalizeAndValidate(req CreateRequest) (CreateRequest, error)
 	return norm, nil
 }
 
-func (s *Service) checkSanctions(ctx context.Context, ibans ...string) error {
+func (s *Service) checkSanctions(ctx context.Context, debtorIBAN, creditorIBAN string) error {
 	if s.sanctions == nil {
 		return nil
 	}
-	for _, iban := range ibans {
-		res, err := s.sanctions.CheckIBAN(ctx, iban)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return err
-			}
-			return fmt.Errorf("%w: %w", ErrSanctionsUnavailable, err)
+	// Debtor is always an internal ledger customer: under Regulation (EU)
+	// 2024/886 Art. 5d it must be present in the pre-screened directory (fail
+	// closed if newly onboarded or if Redis keys expired/flushed).
+	debtorRes, err := s.sanctions.CheckIBAN(ctx, debtorIBAN)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if res.Decision == sanctions.DecisionBlocked {
-			return fmt.Errorf("%w: %s", ErrSanctionsBlocked, res.MatchedEntryID)
+		return fmt.Errorf("%w: %w", ErrSanctionsUnavailable, err)
+	}
+	if !debtorRes.Hit {
+		return fmt.Errorf("%w: debtor account not pre-screened", ErrSanctionsUnavailable)
+	}
+	if debtorRes.Decision == sanctions.DecisionBlocked {
+		return fmt.Errorf("%w: %s", ErrSanctionsBlocked, debtorRes.MatchedEntryID)
+	}
+
+	// External creditor IBANs may not be in our customer portfolio (Hit=false -> CLEAR).
+	credRes, err := s.sanctions.CheckIBAN(ctx, creditorIBAN)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		return fmt.Errorf("%w: %w", ErrSanctionsUnavailable, err)
+	}
+	if credRes.Decision == sanctions.DecisionBlocked {
+		return fmt.Errorf("%w: %s", ErrSanctionsBlocked, credRes.MatchedEntryID)
 	}
 	return nil
 }

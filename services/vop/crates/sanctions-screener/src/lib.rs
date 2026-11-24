@@ -2,9 +2,18 @@
 //! (Regulation (EU) 2024/886 Art. 5d).
 //!
 //! Fetches the EU sanctions XML feed (with intraday ETag / SHA-256 skip),
-//! screens every customer account reusing `vop-core`, publishes the resulting
-//! `sanc:{sha256(iban)}` directory to Redis for `<1 ms` payment-path lookups,
-//! and writes an append-only audit trail to PostgreSQL.
+//! screens every customer account symmetrically reusing `vop-core`, publishes
+//! the resulting `sanc:{sha256(iban)}` directory to Redis for `<1 ms`
+//! payment-path lookups, and writes an append-only audit trail to PostgreSQL.
+//!
+//! Safety against silent TTL expiry & newly onboarded accounts:
+//! - Even if the EU feed is unchanged, the job forces a full re-screen and
+//!   Redis TTL refresh whenever:
+//!   1. `force_refresh` is `true`, OR
+//!   2. The previous completed run is older than `ttl_secs / 2` (so `BLOCKED`
+//!      keys never expire over a quiet weekend/holiday), OR
+//!   3. Any customer account exists that was not audited in the last completed
+//!      run (newly onboarded accounts are never left unscreened).
 
 pub mod config;
 pub mod engine;
@@ -27,14 +36,19 @@ use std::{
 use uuid::Uuid;
 use vop_core::MatchingRules;
 
-/// Metadata of the most recent completed screening run (used for intraday
-/// ETag / SHA-256 conditional refresh).
+/// Metadata of the most recent completed screening run for a given feed URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastRunMetadata {
+    /// Run UUID of the last completed run.
+    pub run_id: Uuid,
     /// Upstream `ETag` recorded on the last completed run.
     pub etag: String,
     /// SHA-256 hex digest of the last processed XML feed.
     pub sha256: String,
+    /// Completion timestamp in Unix epoch seconds (used to enforce TTL renewal).
+    pub completed_at_unix: u64,
+    /// Number of customer accounts audited in that run.
+    pub accounts_screened: usize,
 }
 
 /// Summary returned by [`run_screening`].
@@ -42,7 +56,7 @@ pub struct LastRunMetadata {
 pub struct RunReport {
     /// Unique identifier for this screening run.
     pub run_id: Uuid,
-    /// `true` when the feed was unchanged (HTTP 304 or identical SHA-256).
+    /// `true` when the feed was unchanged, TTL was fresh, and no new accounts existed.
     pub skipped: bool,
     /// Number of EU sanctions entries parsed (`0` when skipped).
     pub entries_count: usize,
@@ -76,13 +90,20 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Persistence contract for loading customer accounts and auditing runs.
 pub trait AuditStore: Send + Sync {
-    /// Returns the ETag and SHA-256 of the most recent `completed` run, if any.
-    fn last_completed_run(&self) -> BoxFuture<'_, Result<Option<LastRunMetadata>, String>>;
+    /// Returns metadata of the most recent `completed` run for `source_uri`.
+    fn last_completed_run<'a>(
+        &'a self,
+        source_uri: &'a str,
+    ) -> BoxFuture<'a, Result<Option<LastRunMetadata>, String>>;
+
+    /// Returns `true` if any customer account is missing from `sanctions_audit`
+    /// for `last_run_id` (newly onboarded account requiring screening).
+    fn has_unscreened_accounts(&self, last_run_id: Uuid) -> BoxFuture<'_, Result<bool, String>>;
 
     /// Loads all customer accounts to be screened.
     fn list_customer_accounts(&self) -> BoxFuture<'_, Result<Vec<CustomerAccount>, String>>;
 
-    /// Persists a completed (or skipped) run and its per-account audit rows.
+    /// Persists a completed, skipped, or failed run and its per-account audit rows.
     fn record_run<'a>(
         &'a self,
         run: &'a CompletedRun,
@@ -90,7 +111,7 @@ pub trait AuditStore: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
-/// Completed or skipped run metadata persisted to `sanctions_runs`.
+/// Completed, skipped, or failed run metadata persisted to `sanctions_runs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedRun {
     /// Run UUID.
@@ -99,7 +120,7 @@ pub struct CompletedRun {
     pub source_uri: String,
     /// Feed ETag.
     pub source_etag: String,
-    /// Feed SHA-256 hex digest.
+    /// Feed SHA-256 hex digest (`0` x 64 when failed before download).
     pub source_sha256: String,
     /// Number of parsed EU sanctions entities.
     pub entries_count: usize,
@@ -107,8 +128,10 @@ pub struct CompletedRun {
     pub accounts_screened: usize,
     /// Total hits (`blocked + review`).
     pub hits_count: usize,
-    /// PostgreSQL enum status (`completed` or `skipped`).
+    /// PostgreSQL enum status (`completed`, `skipped`, or `failed`).
     pub status: &'static str,
+    /// Timestamp when the screening cycle started.
+    pub started_at: SystemTime,
 }
 
 /// Publishes pre-screened `sanc:{iban_hash}` records to the fast lookup cache.
@@ -166,13 +189,14 @@ impl FeedSource for EmbeddedSampleFeed {
 }
 
 /// Executes one complete pre-screening cycle:
-/// 1. Check previous completed run metadata (ETag / SHA-256).
-/// 2. Fetch the EU sanctions XML feed (skipping if unchanged and `!force_refresh`).
+/// 1. Check previous completed run for `feed.uri()` (TTL freshness + new accounts).
+/// 2. Fetch the EU sanctions XML feed (skipping only if unchanged, TTL fresh,
+///    no unscreened accounts exist, and `!force_refresh`).
 /// 3. Parse the XML feed and load all customer accounts.
-/// 4. Screen every account using `vop-core` matching rules.
+/// 4. Screen every account symmetrically using `vop-core`.
 /// 5. Publish all `sanc:{iban_hash}` entries to Redis BEFORE committing the
-///    completed audit record so the fast cache is warm as soon as the run
-///    reports completion.
+///    completed audit record; record a `failed` run row if feed/parse/publish
+///    fails so compliance always has an audit trail.
 pub async fn run_screening(
     feed: &dyn FeedSource,
     store: &dyn AuditStore,
@@ -182,18 +206,41 @@ pub async fn run_screening(
     force_refresh: bool,
 ) -> Result<RunReport, ScreenerError> {
     let run_id = Uuid::new_v4();
+    let started_at = SystemTime::now();
+    let now_unix = started_at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+
     let last = store
-        .last_completed_run()
+        .last_completed_run(feed.uri())
         .await
         .map_err(ScreenerError::Store)?;
 
-    let outcome = feed
+    let mut must_refresh = force_refresh;
+    if !must_refresh && let Some(ref prev) = last {
+        let ttl_half = (ttl_secs / 2).max(1);
+        let age = now_unix.saturating_sub(prev.completed_at_unix);
+        must_refresh = age >= ttl_half
+            || store
+                .has_unscreened_accounts(prev.run_id)
+                .await
+                .map_err(ScreenerError::Store)?;
+    }
+
+    let outcome = match feed
         .fetch(
             last.as_ref().map(|r| r.etag.as_str()),
             last.as_ref().map(|r| r.sha256.as_str()),
-            force_refresh,
+            must_refresh,
         )
-        .await?;
+        .await
+    {
+        Ok(o) => o,
+        Err(err) => {
+            record_failed(store, run_id, feed.uri(), "", &"0".repeat(64), started_at).await;
+            return Err(ScreenerError::Feed(err));
+        }
+    };
 
     let (bytes, etag, sha256) = match outcome {
         FeedOutcome::NotModified => {
@@ -208,6 +255,7 @@ pub async fn run_screening(
                 accounts_screened: 0,
                 hits_count: 0,
                 status: "skipped",
+                started_at,
             };
             store
                 .record_run(&skipped_run, &[])
@@ -229,15 +277,18 @@ pub async fn run_screening(
         } => (bytes, etag, sha256),
     };
 
-    let list = parse_eu_sanctions_xml(&bytes)?;
+    let list = match parse_eu_sanctions_xml(&bytes) {
+        Ok(l) => l,
+        Err(err) => {
+            record_failed(store, run_id, feed.uri(), &etag, &sha256, started_at).await;
+            return Err(ScreenerError::Parse(err));
+        }
+    };
+
     let accounts = store
         .list_customer_accounts()
         .await
         .map_err(ScreenerError::Store)?;
-
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
 
     let mut outcomes = Vec::with_capacity(accounts.len());
     let mut cache_records = Vec::with_capacity(accounts.len());
@@ -263,9 +314,10 @@ pub async fn run_screening(
         outcomes.push(res);
     }
 
-    sink.publish(&cache_records, ttl_secs)
-        .await
-        .map_err(ScreenerError::Publish)?;
+    if let Err(err) = sink.publish(&cache_records, ttl_secs).await {
+        record_failed(store, run_id, feed.uri(), &etag, &sha256, started_at).await;
+        return Err(ScreenerError::Publish(err));
+    }
 
     let completed = CompletedRun {
         id: run_id,
@@ -276,6 +328,7 @@ pub async fn run_screening(
         accounts_screened: accounts.len(),
         hits_count: blocked_count + review_count,
         status: "completed",
+        started_at,
     };
     store
         .record_run(&completed, &outcomes)
@@ -292,54 +345,81 @@ pub async fn run_screening(
     })
 }
 
-/// Infers [`vop_core::PartyType`] from a ledger account holder name when the
-/// `accounts` table does not carry an explicit party-type column: legal-form
-/// suffixes (`S.A.`, `S.L.`, `GmbH`, `Ltd`, `Lda`, ...) classify the account
-/// as a legal entity.
-#[must_use]
-pub fn infer_party_type(holder_name: &str) -> vop_core::PartyType {
-    let norm = vop_core::normalize_name(holder_name, vop_core::PartyType::LegalEntity);
-    if norm.legal_form.is_some() {
-        vop_core::PartyType::LegalEntity
-    } else {
-        vop_core::PartyType::NaturalPerson
-    }
+async fn record_failed(
+    store: &dyn AuditStore,
+    run_id: Uuid,
+    source_uri: &str,
+    etag: &str,
+    sha256: &str,
+    started_at: SystemTime,
+) {
+    let failed = CompletedRun {
+        id: run_id,
+        source_uri: source_uri.to_owned(),
+        source_etag: etag.to_owned(),
+        source_sha256: sha256.to_owned(),
+        entries_count: 0,
+        accounts_screened: 0,
+        hits_count: 0,
+        status: "failed",
+        started_at,
+    };
+    let _ = store.record_run(&failed, &[]).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         sync::{Arc, Mutex},
     };
-    use vop_core::PartyType;
 
     #[derive(Default)]
     struct MemoryStore {
-        accounts: Vec<CustomerAccount>,
-        runs: Mutex<Vec<CompletedRun>>,
+        accounts: Mutex<Vec<CustomerAccount>>,
+        runs: Mutex<Vec<(CompletedRun, u64)>>,
+        audited_by_run: Mutex<HashMap<Uuid, HashSet<Uuid>>>,
         audits: Mutex<Vec<ScreeningOutcome>>,
     }
 
     impl AuditStore for MemoryStore {
-        fn last_completed_run(&self) -> BoxFuture<'_, Result<Option<LastRunMetadata>, String>> {
+        fn last_completed_run<'a>(
+            &'a self,
+            source_uri: &'a str,
+        ) -> BoxFuture<'a, Result<Option<LastRunMetadata>, String>> {
             let last = self
                 .runs
                 .lock()
                 .expect("lock")
                 .iter()
                 .rev()
-                .find(|r| r.status == "completed")
-                .map(|r| LastRunMetadata {
+                .find(|(r, _)| r.status == "completed" && r.source_uri == source_uri)
+                .map(|(r, completed_at)| LastRunMetadata {
+                    run_id: r.id,
                     etag: r.source_etag.clone(),
                     sha256: r.source_sha256.clone(),
+                    completed_at_unix: *completed_at,
+                    accounts_screened: r.accounts_screened,
                 });
             Box::pin(async move { Ok(last) })
         }
 
+        fn has_unscreened_accounts(
+            &self,
+            last_run_id: Uuid,
+        ) -> BoxFuture<'_, Result<bool, String>> {
+            let accounts = self.accounts.lock().expect("lock");
+            let audited = self.audited_by_run.lock().expect("lock");
+            let seen = audited.get(&last_run_id);
+            let unscreened = accounts
+                .iter()
+                .any(|a| seen.is_none_or(|set| !set.contains(&a.id)));
+            Box::pin(async move { Ok(unscreened) })
+        }
+
         fn list_customer_accounts(&self) -> BoxFuture<'_, Result<Vec<CustomerAccount>, String>> {
-            let accs = self.accounts.clone();
+            let accs = self.accounts.lock().expect("lock").clone();
             Box::pin(async move { Ok(accs) })
         }
 
@@ -348,7 +428,15 @@ mod tests {
             run: &'a CompletedRun,
             outcomes: &'a [ScreeningOutcome],
         ) -> BoxFuture<'a, Result<(), String>> {
-            self.runs.lock().expect("lock").push(run.clone());
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            self.runs.lock().expect("lock").push((run.clone(), now));
+            let ids: HashSet<Uuid> = outcomes.iter().map(|o| o.account_id).collect();
+            self.audited_by_run
+                .lock()
+                .expect("lock")
+                .insert(run.id, ids);
             self.audits
                 .lock()
                 .expect("lock")
@@ -382,40 +470,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn end_to_end_screening_publishes_directory_audits_and_skips_unchanged_intraday_run() {
+    async fn screening_handles_skip_new_accounts_ttl_renewal_and_failed_audit() {
         let store = MemoryStore {
-            accounts: vec![
+            accounts: Mutex::new(vec![
                 CustomerAccount {
                     id: Uuid::new_v4(),
                     iban: "DE89370400440532013000".into(),
                     holder_name: "Hans-Jürgen Weiß".into(),
-                    party_type: PartyType::NaturalPerson,
+                    party_type: None,
                 },
                 CustomerAccount {
                     id: Uuid::new_v4(),
                     iban: "ES7921000813610123456789".into(),
                     holder_name: "Alejandra Núñez".into(),
-                    party_type: PartyType::NaturalPerson,
+                    party_type: None,
                 },
                 CustomerAccount {
                     id: Uuid::new_v4(),
                     iban: "ES9121000418450200051332".into(),
-                    holder_name: "Meridian Maritime Holdings S.A.".into(),
-                    party_type: PartyType::LegalEntity,
+                    holder_name: "Meridian Maritime".into(),
+                    party_type: None,
                 },
                 CustomerAccount {
                     id: Uuid::new_v4(),
                     iban: "NL91ABNA0417164300".into(),
                     holder_name: "María García López".into(),
-                    party_type: PartyType::NaturalPerson,
+                    party_type: None,
                 },
-            ],
+            ]),
             ..Default::default()
         };
         let sink = Arc::new(MemorySink::default());
         let rules = MatchingRules::embedded_default();
 
-        // 1. Initial daily screening run processes all 4 accounts.
+        // 1. Initial daily run screens all 4 accounts (including suffix-less "Meridian Maritime").
         let r1 = run_screening(
             &EmbeddedSampleFeed,
             &store,
@@ -431,10 +519,8 @@ mod tests {
         assert_eq!(r1.accounts_screened, 4);
         assert_eq!(r1.blocked_count, 2);
         assert_eq!(r1.review_count, 1);
-        assert_eq!(sink.written.lock().expect("lock").len(), 4);
-        assert_eq!(store.audits.lock().expect("lock").len(), 4);
 
-        // 2. Intraday run with identical feed hash skips cleanly and records a skipped run.
+        // 2. Immediate intraday run with same feed + no new accounts skips cleanly.
         let r2 = run_screening(
             &EmbeddedSampleFeed,
             &store,
@@ -446,25 +532,47 @@ mod tests {
         .await
         .expect("run 2");
         assert!(r2.skipped);
-        assert_eq!(r2.accounts_screened, 0);
-        assert_eq!(store.runs.lock().expect("lock").len(), 2);
-        assert_eq!(store.runs.lock().expect("lock")[1].status, "skipped");
+        assert_eq!(store.runs.lock().expect("lock")[1].0.status, "skipped");
 
-        // 3. Forced refresh re-screens even when SHA-256 is unchanged.
+        // 3. Onboarding a new account forces refresh even when the feed SHA-256 is unchanged!
+        store.accounts.lock().expect("lock").push(CustomerAccount {
+            id: Uuid::new_v4(),
+            iban: "FR7630006000011234567890189".into(),
+            holder_name: "Nordstern Tech".into(),
+            party_type: None,
+        });
         let r3 = run_screening(
             &EmbeddedSampleFeed,
             &store,
             sink.as_ref(),
             &rules,
             172_800,
-            true,
+            false,
         )
         .await
         .expect("run 3");
         assert!(!r3.skipped);
-        assert_eq!(r3.accounts_screened, 4);
+        assert_eq!(r3.accounts_screened, 5);
+        assert_eq!(r3.blocked_count, 3);
 
-        // 4. Publish error aborts before committing completed run.
+        // 4. Stale last completed run (>= ttl/2 old) also forces TTL renewal even if feed unchanged!
+        if let Some(last) = store.runs.lock().expect("lock").last_mut() {
+            last.1 = last.1.saturating_sub(100_000);
+        }
+        let r4 = run_screening(
+            &EmbeddedSampleFeed,
+            &store,
+            sink.as_ref(),
+            &rules,
+            172_800,
+            false,
+        )
+        .await
+        .expect("run 4 ttl refresh");
+        assert!(!r4.skipped);
+        assert_eq!(r4.accounts_screened, 5);
+
+        // 5. Publish failure records a 'failed' audit row in sanctions_runs.
         *sink.fail_next.lock().expect("lock") = true;
         let err = run_screening(
             &EmbeddedSampleFeed,
@@ -477,22 +585,16 @@ mod tests {
         .await
         .expect_err("must fail on publish error");
         assert!(matches!(err, ScreenerError::Publish(_)));
-        assert_eq!(store.runs.lock().expect("lock").len(), 3);
-    }
-
-    #[test]
-    fn infers_party_type_from_legal_form_suffix() {
         assert_eq!(
-            infer_party_type("Meridian Maritime Holdings S.A."),
-            PartyType::LegalEntity
-        );
-        assert_eq!(
-            infer_party_type("Nordstern Industrietechnik GmbH"),
-            PartyType::LegalEntity
-        );
-        assert_eq!(
-            infer_party_type("María García López"),
-            PartyType::NaturalPerson
+            store
+                .runs
+                .lock()
+                .expect("lock")
+                .last()
+                .expect("row")
+                .0
+                .status,
+            "failed"
         );
     }
 }

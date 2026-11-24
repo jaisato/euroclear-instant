@@ -160,7 +160,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Transient ledger contention; safe to retry with the same Idempotency-Key
+          description: Transient ledger contention (concurrency_conflict) or sanctions directory unavailable (sanctions_unavailable); safe to retry with the same Idempotency-Key
           content:
             application/problem+json:
               schema:

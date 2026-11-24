@@ -60,14 +60,14 @@ func Load(service string, getenv Getenv) (Config, error) {
 	if cfg.RedisURL != "" {
 		u, err := url.Parse(cfg.RedisURL)
 		if err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Host == "" {
-			return Config{}, fmt.Errorf("config: invalid REDIS_URL %q: must be a redis(s) URL with host", cfg.RedisURL)
+			return Config{}, errors.New("config: invalid REDIS_URL: must be a redis(s) URL with host")
 		}
 	}
 
 	if cfg.VOPServiceURL != "" {
 		u, err := url.Parse(cfg.VOPServiceURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return Config{}, fmt.Errorf("config: invalid VOP_SERVICE_URL %q: must be an http(s) URL with host", cfg.VOPServiceURL)
+			return Config{}, errors.New("config: invalid VOP_SERVICE_URL: must be an http(s) URL with host")
 		}
 	}
 

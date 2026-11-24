@@ -1,17 +1,20 @@
 //! Sanctions feed fetching with intraday ETag and SHA-256 change detection.
 //!
-//! Supports both offline XML files (CI/air-gapped environments) and HTTP/1.1
-//! endpoints with conditional `If-None-Match` (`304 Not Modified`) semantics
-//! plus SHA-256 body deduplication.
+//! Supports both offline XML files (`file://` or plain paths, using bounded
+//! streaming reads) and `http://` endpoints (for local mirrors / TLS-terminating
+//! egress proxies) with conditional `If-None-Match` (`304 Not Modified`)
+//! semantics plus SHA-256 body deduplication. Unsupported URI schemes (such as
+//! `ftp://` or unproxied `https://`) are rejected explicitly rather than
+//! falling through to filesystem reads.
 
 use crate::parser::MAX_XML_BYTES;
 use http::{Request, StatusCode, Uri, header};
-use http_body_util::{BodyExt, Empty, Limited};
+use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
-use tokio::net::TcpStream;
+use tokio::{io::AsyncReadExt, net::TcpStream, task::JoinHandle};
 
 /// Result of checking a sanctions feed source against the last processed run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +70,36 @@ pub trait FeedSource: Send + Sync {
     ) -> FeedFuture<'a>;
 }
 
-/// Reads an offline EU sanctions XML file from disk, deduplicating by SHA-256.
+/// Resolves a configured `SANCTIONS_FEED_URL` into a concrete [`FeedSource`].
+///
+/// Explicitly accepts `http://`, `file://`, or plain filesystem paths (no `://`
+/// scheme), and rejects unsupported schemes (e.g. `https://` without an egress
+/// TLS proxy, `ftp://`) with [`FeedError::InvalidUri`].
+pub fn build_feed_source(raw: &str, timeout: Duration) -> Result<Box<dyn FeedSource>, FeedError> {
+    let trimmed = raw.trim();
+    if let Some(path) = trimmed.strip_prefix("file://") {
+        if path.is_empty() {
+            return Err(FeedError::InvalidUri(
+                trimmed.into(),
+                "empty file:// path".into(),
+            ));
+        }
+        return Ok(Box::new(FileFeedSource::new(PathBuf::from(path))));
+    }
+    if trimmed.starts_with("http://") {
+        return Ok(Box::new(HttpFeedSource::new(trimmed, timeout)?));
+    }
+    if trimmed.contains("://") {
+        return Err(FeedError::InvalidUri(
+            trimmed.into(),
+            "unsupported URI scheme; use file://, a local path, or http:// (via TLS egress proxy for remote feeds)".into(),
+        ));
+    }
+    Ok(Box::new(FileFeedSource::new(PathBuf::from(trimmed))))
+}
+
+/// Reads an offline EU sanctions XML file from disk using a bounded stream,
+/// deduplicating by SHA-256.
 #[derive(Debug, Clone)]
 pub struct FileFeedSource {
     path: PathBuf,
@@ -97,15 +129,20 @@ impl FeedSource for FileFeedSource {
         let path = self.path.clone();
         let prev_hash = last_sha256.map(ToOwned::to_owned);
         Box::pin(async move {
-            let meta = tokio::fs::metadata(&path)
+            let file = tokio::fs::File::open(&path)
                 .await
                 .map_err(|e| FeedError::Io(e.to_string()))?;
-            if usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_XML_BYTES {
+            let mut bytes = Vec::new();
+            let cap = u64::try_from(MAX_XML_BYTES)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            file.take(cap)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|e| FeedError::Io(e.to_string()))?;
+            if bytes.len() > MAX_XML_BYTES {
                 return Err(FeedError::BodyTooLarge);
             }
-            let bytes = tokio::fs::read(&path)
-                .await
-                .map_err(|e| FeedError::Io(e.to_string()))?;
             let sha256 = sha256_hex(&bytes);
             if !force && prev_hash.as_deref() == Some(sha256.as_str()) {
                 return Ok(FeedOutcome::NotModified);
@@ -124,14 +161,16 @@ impl FeedSource for FileFeedSource {
 #[derive(Debug, Clone)]
 pub struct HttpFeedSource {
     raw_uri: String,
-    host: String,
+    connect_host: String,
+    host_header: String,
     port: u16,
     path_and_query: String,
     timeout: Duration,
 }
 
 impl HttpFeedSource {
-    /// Parses an `http://host[:port]/path` URI and configures `timeout`.
+    /// Parses an `http://host[:port]/path` URI (including IPv6 literals) and
+    /// configures `timeout`.
     pub fn new(raw_uri: impl Into<String>, timeout: Duration) -> Result<Self, FeedError> {
         let raw_uri = raw_uri.into();
         let uri: Uri = raw_uri.parse().map_err(|e: http::uri::InvalidUri| {
@@ -140,24 +179,46 @@ impl HttpFeedSource {
         if uri.scheme_str() != Some("http") {
             return Err(FeedError::InvalidUri(
                 raw_uri,
-                "only http:// URIs are supported by HttpFeedSource (use a local mirror or file:// path)".into(),
+                "only http:// URIs are supported by HttpFeedSource (use a TLS egress proxy or file:// path)".into(),
             ));
         }
-        let host = uri
+        let uri_host = uri
             .host()
-            .ok_or_else(|| FeedError::InvalidUri(raw_uri.clone(), "missing host".into()))?
-            .to_owned();
+            .ok_or_else(|| FeedError::InvalidUri(raw_uri.clone(), "missing host".into()))?;
         let port = uri.port_u16().unwrap_or(80);
+        // `http::Uri::host()` keeps brackets around IPv6 literals ("[::1]");
+        // TcpStream::connect expects unbracketed host, while Host header keeps brackets.
+        let connect_host = uri_host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(uri_host)
+            .to_owned();
+        let host_header = if port == 80 {
+            uri_host.to_owned()
+        } else {
+            format!("{uri_host}:{port}")
+        };
         let path_and_query = uri
             .path_and_query()
             .map_or_else(|| "/".to_owned(), |pq| pq.as_str().to_owned());
         Ok(Self {
             raw_uri,
-            host,
+            connect_host,
+            host_header,
             port,
             path_and_query,
             timeout,
         })
+    }
+}
+
+/// Ensures the background HTTP/1.1 connection driver is always aborted if the
+/// request exits early (error, timeout, or cancellation).
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -172,7 +233,8 @@ impl FeedSource for HttpFeedSource {
         last_sha256: Option<&'a str>,
         force: bool,
     ) -> FeedFuture<'a> {
-        let host = self.host.clone();
+        let connect_host = self.connect_host.clone();
+        let host_header = self.host_header.clone();
         let port = self.port;
         let path = self.path_and_query.clone();
         let timeout = self.timeout;
@@ -181,25 +243,20 @@ impl FeedSource for HttpFeedSource {
 
         Box::pin(async move {
             let fut = async move {
-                let stream = TcpStream::connect((host.as_str(), port))
+                let stream = TcpStream::connect((connect_host.as_str(), port))
                     .await
                     .map_err(|e| FeedError::Io(e.to_string()))?;
                 let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(|e| FeedError::Io(e.to_string()))?;
-                let conn_task = tokio::spawn(async move {
+                let _conn_guard = AbortOnDrop(tokio::spawn(async move {
                     let _ = conn.await;
-                });
+                }));
 
-                let host_header = if port == 80 {
-                    host.clone()
-                } else {
-                    format!("{host}:{port}")
-                };
                 let mut builder = Request::builder()
                     .method("GET")
                     .uri(&path)
-                    .header(header::HOST, host_header)
+                    .header(header::HOST, &host_header)
                     .header(header::ACCEPT, "application/xml, text/xml");
                 if !force && let Some(etag) = prev_etag.as_deref() {
                     builder = builder.header(header::IF_NONE_MATCH, etag);
@@ -215,11 +272,9 @@ impl FeedSource for HttpFeedSource {
                 let status = resp.status();
 
                 if status == StatusCode::NOT_MODIFIED {
-                    conn_task.abort();
                     return Ok(FeedOutcome::NotModified);
                 }
                 if status != StatusCode::OK {
-                    conn_task.abort();
                     return Err(FeedError::HttpStatus(status.as_u16()));
                 }
 
@@ -235,10 +290,15 @@ impl FeedSource for HttpFeedSource {
                 let bytes = limited
                     .collect()
                     .await
-                    .map_err(|_| FeedError::BodyTooLarge)?
+                    .map_err(|err| {
+                        if err.downcast_ref::<LengthLimitError>().is_some() {
+                            FeedError::BodyTooLarge
+                        } else {
+                            FeedError::Io(err.to_string())
+                        }
+                    })?
                     .to_bytes()
                     .to_vec();
-                conn_task.abort();
 
                 let sha256 = sha256_hex(&bytes);
                 if !force && prev_hash.as_deref() == Some(sha256.as_str()) {
@@ -276,6 +336,31 @@ mod tests {
     use crate::parser::SAMPLE_EU_SANCTIONS_XML;
     use axum::{Router, http::HeaderMap, response::IntoResponse, routing::get};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn build_feed_source_routes_valid_and_rejects_unsupported_schemes() {
+        let f = build_feed_source("/tmp/sample.xml", Duration::from_secs(1)).expect("path");
+        assert_eq!(f.uri(), "file:///tmp/sample.xml");
+        let f2 = build_feed_source("file:///tmp/sample.xml", Duration::from_secs(1)).expect("file");
+        assert_eq!(f2.uri(), "file:///tmp/sample.xml");
+        let h =
+            build_feed_source("http://[::1]:8080/eu.xml", Duration::from_secs(1)).expect("ipv6");
+        assert_eq!(h.uri(), "http://[::1]:8080/eu.xml");
+
+        for bad in [
+            "https://ec.europa.eu/eu.xml",
+            "ftp://example.com/a",
+            "file://",
+        ] {
+            assert!(
+                matches!(
+                    build_feed_source(bad, Duration::from_secs(1)),
+                    Err(FeedError::InvalidUri(..))
+                ),
+                "{bad} must fail"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn file_feed_fetches_deduplicates_by_sha256_and_supports_force() {

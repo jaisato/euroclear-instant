@@ -10,7 +10,7 @@ CREATE TABLE sanctions_runs (
     id                UUID                 PRIMARY KEY,
     source_uri        TEXT                 NOT NULL,
     source_etag       TEXT                 NOT NULL DEFAULT '',
-    source_sha256     CHAR(64)             NOT NULL,
+    source_sha256     TEXT                 NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
     entries_count     INTEGER              NOT NULL DEFAULT 0 CHECK (entries_count >= 0),
     accounts_screened INTEGER              NOT NULL DEFAULT 0 CHECK (accounts_screened >= 0),
     hits_count        INTEGER              NOT NULL DEFAULT 0 CHECK (hits_count >= 0),
@@ -26,7 +26,7 @@ CREATE TABLE sanctions_audit (
     id               BIGINT             GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     run_id           UUID               NOT NULL REFERENCES sanctions_runs(id),
     account_id       UUID               NOT NULL REFERENCES accounts(id),
-    iban_hash        CHAR(64)           NOT NULL,
+    iban_hash        TEXT               NOT NULL CHECK (iban_hash ~ '^[0-9a-f]{64}$'),
     decision         sanctions_decision NOT NULL,
     matched_entry_id TEXT               NOT NULL DEFAULT '',
     matched_name     TEXT               NOT NULL DEFAULT '',
@@ -46,7 +46,6 @@ CREATE TRIGGER trg_sanctions_audit_immutable
 
 -- +goose Down
 -- +goose StatementBegin
-DROP TRIGGER IF EXISTS trg_sanctions_audit_immutable ON sanctions_audit;
 DROP TABLE IF EXISTS sanctions_audit;
 DROP TABLE IF EXISTS sanctions_runs;
 DROP TYPE IF EXISTS sanctions_run_status;

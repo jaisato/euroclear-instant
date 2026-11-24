@@ -10,11 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/redis/go-redis/v9"
-
-	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 )
 
 // KeyPrefix matches the Rust sanctions-screener Redis namespace (`sanc:{iban_hash}`).
@@ -87,18 +87,16 @@ func NewDirectory(client *redis.Client, opts Options) *Directory {
 
 // NewDirectoryFromURL parses a redis:// or rediss:// URL and returns a
 // connected Directory (caller must call Close on shutdown).
+//
+// Connection dials are bounded to 1 s and retries to 1 so hot-path lookups fail
+// fast without undercutting /readyz Ping deadlines via a tiny global ReadTimeout.
 func NewDirectoryFromURL(redisURL string, opts Options) (*Directory, error) {
 	parsed, err := redis.ParseURL(redisURL)
 	if err != nil {
-		return nil, fmt.Errorf("sanctions: parse redis url: %w", err)
+		return nil, errors.New("sanctions: invalid redis URL")
 	}
-	if opts.LookupTimeout > 0 {
-		parsed.ReadTimeout = opts.LookupTimeout
-		parsed.WriteTimeout = opts.LookupTimeout
-	} else {
-		parsed.ReadTimeout = DefaultLookupTimeout
-		parsed.WriteTimeout = DefaultLookupTimeout
-	}
+	parsed.DialTimeout = time.Second
+	parsed.MaxRetries = 1
 	return NewDirectory(redis.NewClient(parsed), opts), nil
 }
 
@@ -112,12 +110,22 @@ func (d *Directory) Ping(ctx context.Context) error {
 	return d.client.Ping(ctx).Err()
 }
 
-// HashIBAN canonicalises raw (strip whitespace, uppercase) and returns its
-// lowercase 64-character hex SHA-256 digest — bit-for-bit identical to Rust
-// sanctions_screener::engine::hash_iban.
+// HashIBAN canonicalises raw (strips all Unicode whitespace, ASCII uppercase)
+// and returns its lowercase 64-character hex SHA-256 digest — bit-for-bit
+// identical to Rust sanctions_screener::engine::hash_iban.
 func HashIBAN(raw string) string {
-	canonical := iso20022.NormalizeIBAN(raw)
-	sum := sha256.Sum256([]byte(canonical))
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if r >= 'a' && r <= 'z' {
+			r -= 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -129,8 +137,9 @@ func Key(raw string) string {
 // CheckIBAN performs a single O(1) Redis GET for the canonical hashed IBAN.
 //
 //   - Cache hit (`CLEAR`, `REVIEW`, `BLOCKED`): returns the stored decision.
-//   - Cache miss (`redis.Nil`, e.g. unscreened external creditor IBAN): returns
-//     DecisionClear with Hit=false.
+//   - Cache miss (`redis.Nil`): returns DecisionClear with Hit=false (callers
+//     decide whether an internal debtor miss must fail closed).
+//   - Caller context done (`Canceled` or parent `DeadlineExceeded`): propagates ctx.Err().
 //   - Redis/corrupt-payload error: returns ErrUnavailable by default (fail-closed)
 //     unless FailOpenOnError is enabled.
 func (d *Directory) CheckIBAN(ctx context.Context, iban string) (Result, error) {
@@ -149,7 +158,7 @@ func (d *Directory) CheckIBAN(ctx context.Context, iban string) (Result, error) 
 		}, nil
 	}
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
 		if d.failOpenOnError {

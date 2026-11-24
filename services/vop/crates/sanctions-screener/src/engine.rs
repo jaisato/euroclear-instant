@@ -1,10 +1,19 @@
 //! Sanctions screening engine reusing `vop-core` normalisation and matching.
 //!
-//! Screens customer accounts against every alias in the EU Consolidated
-//! Financial Sanctions list, mapping VoP outcomes to compliance decisions:
-//! - `MTCH` -> [`SanctionsDecision::Blocked`]
-//! - `CMTC` -> [`SanctionsDecision::Review`]
-//! - `NMTC` -> [`SanctionsDecision::Clear`]
+//! Screens customer accounts symmetrically against every alias in the EU
+//! Consolidated Financial Sanctions list:
+//! - When `account.party_type` is `None` (no authoritative party-type column in
+//!   the ledger), screens against **all** sanction entries using each entry's
+//!   `party_type` so legal entities without European legal-form suffixes or
+//!   individuals appending fake suffixes can never evade screening.
+//! - Evaluates `vop_core::match_payee` in **both** directions
+//!   `(account_name -> alias)` and `(alias -> account_name)` so accounts with
+//!   extra middle names, second surnames, or subsidiary words relative to a
+//!   shorter sanctioned alias are never silently cleared.
+//! - Maps outcomes to compliance decisions:
+//!   - `MTCH` -> [`SanctionsDecision::Blocked`]
+//!   - `CMTC` -> [`SanctionsDecision::Review`]
+//!   - `NMTC` -> [`SanctionsDecision::Clear`]
 
 use crate::{feed::sha256_hex, parser::SanctionEntry};
 use serde::{Deserialize, Serialize};
@@ -47,8 +56,9 @@ pub struct CustomerAccount {
     pub iban: String,
     /// Account holder legal name (`accounts.holder_name`).
     pub holder_name: String,
-    /// Party type for screening (`NaturalPerson` or `LegalEntity`).
-    pub party_type: PartyType,
+    /// Authoritative party type when known; `None` screens against all
+    /// sanction entries regardless of person/enterprise classification.
+    pub party_type: Option<PartyType>,
 }
 
 /// Result of screening a single [`CustomerAccount`] against the EU sanctions list.
@@ -103,11 +113,11 @@ pub fn redis_key(iban_hash: &str) -> String {
     format!("{REDIS_KEY_PREFIX}{iban_hash}")
 }
 
-/// Screens `account` against all `entries` using `vop-core` matching rules.
+/// Screens `account` symmetrically against all applicable `entries` using
+/// `vop-core` matching rules.
 ///
-/// Checks every alias of every entry matching `account.party_type` (both
-/// natural-person aliases and enterprise aliases) and returns the highest
-/// severity hit (`Blocked` > `Review` > `Clear`), breaking ties by score.
+/// Returns the highest severity hit (`Blocked` > `Review` > `Clear`), breaking
+/// ties by score.
 #[must_use]
 pub fn screen_account(
     account: &CustomerAccount,
@@ -121,28 +131,21 @@ pub fn screen_account(
     let mut best_name = String::new();
 
     for entry in entries {
-        if entry.party_type != account.party_type {
+        if let Some(known_type) = account.party_type
+            && entry.party_type != known_type
+        {
             continue;
         }
         for alias in &entry.names {
-            let holder = AccountHolderRecord {
-                legal_name: alias.clone(),
-                party_type: entry.party_type,
-                trading_names: Vec::new(),
-            };
-            let res = match_payee(&account.holder_name, &holder, rules);
-            let decision = match res.outcome {
-                MatchOutcome::Match => SanctionsDecision::Blocked,
-                MatchOutcome::CloseMatch => SanctionsDecision::Review,
-                MatchOutcome::NoMatch | MatchOutcome::NotPossible => SanctionsDecision::Clear,
-            };
+            let (decision, score) =
+                evaluate_symmetric(&account.holder_name, alias, entry.party_type, rules);
             if decision > best_decision
                 || (decision == best_decision
                     && decision != SanctionsDecision::Clear
-                    && res.score > best_score)
+                    && score > best_score)
             {
                 best_decision = decision;
-                best_score = res.score;
+                best_score = score;
                 best_entry_id.clone_from(&entry.eu_reference);
                 best_name.clone_from(alias);
             }
@@ -159,6 +162,44 @@ pub fn screen_account(
     }
 }
 
+fn evaluate_symmetric(
+    account_name: &str,
+    alias: &str,
+    party_type: PartyType,
+    rules: &MatchingRules,
+) -> (SanctionsDecision, f64) {
+    let forward_holder = AccountHolderRecord {
+        legal_name: alias.to_owned(),
+        party_type,
+        trading_names: Vec::new(),
+    };
+    let forward = match_payee(account_name, &forward_holder, rules);
+
+    let reverse_holder = AccountHolderRecord {
+        legal_name: account_name.to_owned(),
+        party_type,
+        trading_names: Vec::new(),
+    };
+    let reverse = match_payee(alias, &reverse_holder, rules);
+
+    let f_dec = outcome_to_decision(forward.outcome);
+    let r_dec = outcome_to_decision(reverse.outcome);
+
+    if r_dec > f_dec || (r_dec == f_dec && reverse.score > forward.score) {
+        (r_dec, reverse.score)
+    } else {
+        (f_dec, forward.score)
+    }
+}
+
+const fn outcome_to_decision(outcome: MatchOutcome) -> SanctionsDecision {
+    match outcome {
+        MatchOutcome::Match => SanctionsDecision::Blocked,
+        MatchOutcome::CloseMatch => SanctionsDecision::Review,
+        MatchOutcome::NoMatch | MatchOutcome::NotPossible => SanctionsDecision::Clear,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,7 +208,7 @@ mod tests {
     #[test]
     fn hash_iban_matches_cross_language_golden_vector() {
         // Golden vector verified against Go `sanctions.HashIBAN("ES7921000813610123456789")`.
-        let h1 = hash_iban("es79 2100 0813 6101 2345 6789");
+        let h1 = hash_iban("es79\t2100 0813\u{00A0}6101 2345 6789");
         let h2 = hash_iban("ES7921000813610123456789");
         assert_eq!(h1, h2);
         assert_eq!(
@@ -181,17 +222,17 @@ mod tests {
     }
 
     #[test]
-    fn screens_exact_diacritic_alias_enterprise_review_and_clean_accounts() {
+    fn screens_exact_diacritic_alias_enterprise_evasion_and_symmetric_superset_cases() {
         let list = parse_eu_sanctions_xml(SAMPLE_EU_SANCTIONS_XML).expect("fixture");
         let rules = MatchingRules::embedded_default();
 
-        // Exact match with diacritic/ligature folding (Hans-Jürgen Weiß -> Hans Juergen Weiss).
+        // Exact match with diacritic/ligature folding.
         let blocked_person = screen_account(
             &CustomerAccount {
                 id: Uuid::new_v4(),
                 iban: "DE89370400440532013000".into(),
                 holder_name: "Hans-Juergen Weiss".into(),
-                party_type: PartyType::NaturalPerson,
+                party_type: Some(PartyType::NaturalPerson),
             },
             &list.entries,
             &rules,
@@ -200,27 +241,58 @@ mod tests {
         assert_eq!(blocked_person.matched_entry_id, "EU.9003.42");
         assert_eq!(blocked_person.decision.pg_enum(), "blocked");
 
-        // Sanctioned enterprise matched via short alias ("Meridian Maritime").
-        let blocked_corp = screen_account(
+        // Evasion test 1: enterprise WITHOUT legal-form suffix ("Meridian Maritime")
+        // when party_type is None must still be caught as BLOCKED.
+        let no_suffix_corp = screen_account(
             &CustomerAccount {
                 id: Uuid::new_v4(),
                 iban: "ES9121000418450200051332".into(),
-                holder_name: "Meridian Maritime S.A.".into(),
-                party_type: PartyType::LegalEntity,
+                holder_name: "Meridian Maritime".into(),
+                party_type: None,
             },
             &list.entries,
             &rules,
         );
-        assert_eq!(blocked_corp.decision, SanctionsDecision::Blocked);
-        assert_eq!(blocked_corp.matched_entry_id, "EU.9004.77");
+        assert_eq!(no_suffix_corp.decision, SanctionsDecision::Blocked);
+        assert_eq!(no_suffix_corp.matched_entry_id, "EU.9004.77");
 
-        // Close match (omitted second surname vs "Alejandra Núñez-Vázquez") triggers REVIEW.
+        // Evasion test 2: sanctioned person with extra middle name ("Hans-Jürgen Karl Weiß")
+        // vs shorter sanctioned alias ("Hans-Jürgen Weiß") caught symmetrically as REVIEW.
+        let extra_middle = screen_account(
+            &CustomerAccount {
+                id: Uuid::new_v4(),
+                iban: "DE89370400440532013000".into(),
+                holder_name: "Hans-Jürgen Karl Weiß".into(),
+                party_type: None,
+            },
+            &list.entries,
+            &rules,
+        );
+        assert_eq!(extra_middle.decision, SanctionsDecision::Review);
+        assert_eq!(extra_middle.matched_entry_id, "EU.9003.42");
+
+        // Evasion test 3: sanctioned enterprise with extra subsidiary word
+        // ("Meridian Maritime International S.A.") caught symmetrically as REVIEW.
+        let extra_sub = screen_account(
+            &CustomerAccount {
+                id: Uuid::new_v4(),
+                iban: "ES9121000418450200051332".into(),
+                holder_name: "Meridian Maritime International S.A.".into(),
+                party_type: None,
+            },
+            &list.entries,
+            &rules,
+        );
+        assert_eq!(extra_sub.decision, SanctionsDecision::Review);
+        assert_eq!(extra_sub.matched_entry_id, "EU.9004.77");
+
+        // Close match (omitted second surname) triggers REVIEW.
         let review_person = screen_account(
             &CustomerAccount {
                 id: Uuid::new_v4(),
                 iban: "ES7921000813610123456789".into(),
                 holder_name: "Alejandra Núñez".into(),
-                party_type: PartyType::NaturalPerson,
+                party_type: None,
             },
             &list.entries,
             &rules,
@@ -235,7 +307,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 iban: "NL91ABNA0417164300".into(),
                 holder_name: "María García López".into(),
-                party_type: PartyType::NaturalPerson,
+                party_type: None,
             },
             &list.entries,
             &rules,

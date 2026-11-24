@@ -2,7 +2,7 @@
 //! (European Commission FSF export schema).
 //!
 //! Explicitly rejects XML `<!DOCTYPE>` declarations to prevent XXE and entity
-//! expansion attacks, and enforces bounded entry/alias counts.
+//! expansion attacks, and enforces bounded size, entity, and alias counts.
 
 use quick_xml::{
     Reader, XmlVersion,
@@ -15,6 +15,10 @@ use vop_core::PartyType;
 pub const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum number of `<sanctionEntity>` entries accepted from one feed.
 const MAX_ENTITIES: usize = 200_000;
+/// Maximum number of `<nameAlias>` entries accepted per entity.
+pub const MAX_ALIASES_PER_ENTITY: usize = 256;
+/// Maximum total `<nameAlias>` entries accepted across an entire feed.
+const MAX_TOTAL_ALIASES: usize = 500_000;
 
 /// Parsed EU Consolidated Financial Sanctions export.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +54,9 @@ pub enum ParseError {
     /// Too many `<sanctionEntity>` elements in a single file.
     #[error("sanctions XML exceeds {MAX_ENTITIES} entity limit")]
     TooManyEntities,
+    /// Too many `<nameAlias>` elements in one entity or across the feed.
+    #[error("sanctions XML exceeds alias limit")]
+    TooManyAliases,
     /// Underlying XML syntax or UTF-8 decoding error.
     #[error("invalid sanctions XML: {0}")]
     Xml(String),
@@ -72,16 +79,29 @@ pub fn parse_eu_sanctions_xml(xml: &[u8]) -> Result<SanctionsList, ParseError> {
     let mut generation_date: Option<String> = None;
     let mut entries: Vec<SanctionEntry> = Vec::new();
     let mut current: Option<PendingEntity> = None;
+    let mut total_aliases: usize = 0;
 
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::DocType(_)) => return Err(ParseError::DocTypeForbidden),
             Ok(Event::Start(ref e)) => {
-                handle_open_tag(e, &mut generation_date, &mut current, entries.len())?;
+                handle_open_tag(
+                    e,
+                    &mut generation_date,
+                    &mut current,
+                    entries.len(),
+                    &mut total_aliases,
+                )?;
             }
             Ok(Event::Empty(ref e)) => {
-                handle_open_tag(e, &mut generation_date, &mut current, entries.len())?;
+                handle_open_tag(
+                    e,
+                    &mut generation_date,
+                    &mut current,
+                    entries.len(),
+                    &mut total_aliases,
+                )?;
                 if local_name(e.name().as_ref()) == "sanctionEntity"
                     && let Some(entity) = current.take().and_then(PendingEntity::finish)
                 {
@@ -143,6 +163,7 @@ fn handle_open_tag(
     generation_date: &mut Option<String>,
     current: &mut Option<PendingEntity>,
     existing_count: usize,
+    total_aliases: &mut usize,
 ) -> Result<(), ParseError> {
     match local_name(e.name().as_ref()) {
         "export" => {
@@ -183,6 +204,12 @@ fn handle_open_tag(
             {
                 let trimmed = whole_name.trim();
                 if !trimmed.is_empty() && entity.seen_names.insert(trimmed.to_owned()) {
+                    if entity.names.len() >= MAX_ALIASES_PER_ENTITY
+                        || *total_aliases >= MAX_TOTAL_ALIASES
+                    {
+                        return Err(ParseError::TooManyAliases);
+                    }
+                    *total_aliases += 1;
                     entity.names.push(trimmed.to_owned());
                 }
             }
@@ -262,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_doctype_malformed_empty_and_oversized_xml() {
+    fn rejects_doctype_malformed_empty_oversized_and_excessive_aliases() {
         let xxe = br#"<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "a">]><export/>"#;
         assert!(matches!(
             parse_eu_sanctions_xml(xxe),
@@ -283,6 +310,18 @@ mod tests {
         assert!(matches!(
             parse_eu_sanctions_xml(&huge),
             Err(ParseError::InputTooLarge)
+        ));
+
+        // Exceeding MAX_ALIASES_PER_ENTITY is rejected cleanly.
+        let mut many = String::from("<export><sanctionEntity logicalId=\"1\">");
+        for i in 0..=MAX_ALIASES_PER_ENTITY {
+            use std::fmt::Write as _;
+            let _ = write!(many, "<nameAlias wholeName=\"Alias {i}\"/>");
+        }
+        many.push_str("</sanctionEntity></export>");
+        assert!(matches!(
+            parse_eu_sanctions_xml(many.as_bytes()),
+            Err(ParseError::TooManyAliases)
         ));
     }
 }
