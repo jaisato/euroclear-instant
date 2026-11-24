@@ -1,0 +1,34 @@
+# Parameterised EPC Verification of Payee (VoP) matching rules (ADR-0005).
+# Calibrated against European Payments Council EPC288-23 recommendations for
+# Spanish and European natural persons and legal entities.
+version = "2.0.0-sim"
+
+[natural_person]
+# Full match (MTCH): exact folded match, diacritics, honorifics, word reorder.
+match_threshold = 0.95
+# Close match (CMTC): typos, transpositions, phonetic spellings, initials, omitted second surname.
+close_match_threshold = 0.78
+# Minimum score required on at least one full token (len >= 3) when initials are used.
+initial_anchor_min_score = 0.85
+# Score assigned to a matched initial ("J." -> "JOSE").
+initial_match_score = 0.88
+# Minimum score for every matched query token before allowing MTCH (blocks different first name).
+min_token_score_for_match = 0.85
+# Minimum score for every query token before allowing CMTC (blocks lookalike names & spoof tokens).
+min_token_score_for_close = 0.68
+
+[legal_entity]
+match_threshold = 0.95
+close_match_threshold = 0.76
+# Penalty applied when both query and holder specify conflicting legal forms (e.g. SL vs SA).
+legal_form_mismatch_penalty = 0.06
+min_token_score_for_match = 0.85
+min_token_score_for_close = 0.68
+
+[weights]
+# Blend between token-set score, full-string Jaro-Winkler and Damerau-Levenshtein.
+token_set = 0.60
+jaro_winkler = 0.25
+damerau_levenshtein = 0.15
+# Bonus added to a token pair when their Spanish/European phonetic keys match.
+phonetic_bonus = 0.10

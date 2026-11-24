@@ -1,0 +1,1001 @@
+id,category,party_type,query_name,holder_name,trading_names,expected
+1,person_exact_norm,natural_person,Jose Garcia Rodriguez,José García Rodríguez,,MTCH
+2,person_exact_norm,natural_person,Sr. María Sánchez Ibáñez,María Sánchez Ibáñez,,MTCH
+3,person_exact_norm,natural_person,Fernandez Ordonez Lucia,Lucía Fernández Ordoñez,,MTCH
+4,person_exact_norm,natural_person,ANGEL NUNEZ GONZALEZ,Ángel Núñez González,,MTCH
+5,person_exact_norm,natural_person,Sofia Ibanez Munoz,Sofía Ibáñez Muñoz,,MTCH
+6,person_exact_norm,natural_person,Sr. Andrés Hernández Castaño,Andrés Hernández Castaño,,MTCH
+7,person_exact_norm,natural_person,Castano Sanchez Raul,Raúl Castaño Sánchez,,MTCH
+8,person_exact_norm,natural_person,MONICA RUIZ PENA,Mónica Ruiz Peña,,MTCH
+9,person_exact_norm,natural_person,Alvaro Martinez Gutierrez,Álvaro Martínez Gutiérrez,,MTCH
+10,person_exact_norm,natural_person,Sr. Inés Rodríguez Martínez,Inés Rodríguez Martínez,,MTCH
+11,person_exact_norm,natural_person,Gomez Nunez Oscar,Óscar Gómez Núñez,,MTCH
+12,person_exact_norm,natural_person,RUBEN MUNOZ ALVAREZ,Rubén Muñoz Álvarez,,MTCH
+13,person_exact_norm,natural_person,Adrian Vazquez Lopez,Adrián Vázquez López,,MTCH
+14,person_exact_norm,natural_person,Sr. Núria Gutiérrez Gómez,Núria Gutiérrez Gómez,,MTCH
+15,person_exact_norm,natural_person,Diaz Hernandez Begona,Begoña Díaz Hernández,,MTCH
+16,person_exact_norm,natural_person,INIGO LOPEZ GARCIA,Íñigo López García,,MTCH
+17,person_exact_norm,natural_person,Carlos Gonzalez Perez,Carlos González Pérez,,MTCH
+18,person_exact_norm,natural_person,Sr. Elena Pérez Vázquez,Elena Pérez Vázquez,,MTCH
+19,person_exact_norm,natural_person,Pena Ruiz Javier,Javier Peña Ruiz,,MTCH
+20,person_exact_norm,natural_person,PAULA JIMENEZ FERNANDEZ,Paula Jiménez Fernández,,MTCH
+21,person_exact_norm,natural_person,Martin Alvarez Jimenez,Martín Álvarez Jiménez,,MTCH
+22,person_exact_norm,natural_person,Sr. Carmen Ordoñez Díaz,Carmen Ordoñez Díaz,,MTCH
+23,person_exact_norm,natural_person,Garcia Rodriguez Diego,Diego García Rodríguez,,MTCH
+24,person_exact_norm,natural_person,LAURA SANCHEZ IBANEZ,Laura Sánchez Ibáñez,,MTCH
+25,person_exact_norm,natural_person,Jose Fernandez Ordonez,José Fernández Ordoñez,,MTCH
+26,person_exact_norm,natural_person,Sr. María Núñez González,María Núñez González,,MTCH
+27,person_exact_norm,natural_person,Ibanez Munoz Lucia,Lucía Ibáñez Muñoz,,MTCH
+28,person_exact_norm,natural_person,ANGEL HERNANDEZ CASTANO,Ángel Hernández Castaño,,MTCH
+29,person_exact_norm,natural_person,Sofia Castano Sanchez,Sofía Castaño Sánchez,,MTCH
+30,person_exact_norm,natural_person,Sr. Andrés Ruiz Peña,Andrés Ruiz Peña,,MTCH
+31,person_exact_norm,natural_person,Martinez Gutierrez Raul,Raúl Martínez Gutiérrez,,MTCH
+32,person_exact_norm,natural_person,MONICA RODRIGUEZ MARTINEZ,Mónica Rodríguez Martínez,,MTCH
+33,person_exact_norm,natural_person,Alvaro Gomez Nunez,Álvaro Gómez Núñez,,MTCH
+34,person_exact_norm,natural_person,Sr. Inés Muñoz Álvarez,Inés Muñoz Álvarez,,MTCH
+35,person_exact_norm,natural_person,Vazquez Lopez Oscar,Óscar Vázquez López,,MTCH
+36,person_exact_norm,natural_person,RUBEN GUTIERREZ GOMEZ,Rubén Gutiérrez Gómez,,MTCH
+37,person_exact_norm,natural_person,Adrian Diaz Hernandez,Adrián Díaz Hernández,,MTCH
+38,person_exact_norm,natural_person,Sr. Núria López García,Núria López García,,MTCH
+39,person_exact_norm,natural_person,Gonzalez Perez Begona,Begoña González Pérez,,MTCH
+40,person_exact_norm,natural_person,INIGO PEREZ VAZQUEZ,Íñigo Pérez Vázquez,,MTCH
+41,person_exact_norm,natural_person,Carlos Pena Ruiz,Carlos Peña Ruiz,,MTCH
+42,person_exact_norm,natural_person,Sr. Elena Jiménez Fernández,Elena Jiménez Fernández,,MTCH
+43,person_exact_norm,natural_person,Alvarez Jimenez Javier,Javier Álvarez Jiménez,,MTCH
+44,person_exact_norm,natural_person,PAULA ORDONEZ DIAZ,Paula Ordoñez Díaz,,MTCH
+45,person_exact_norm,natural_person,Martin Garcia Rodriguez,Martín García Rodríguez,,MTCH
+46,person_exact_norm,natural_person,Sr. Carmen Sánchez Ibáñez,Carmen Sánchez Ibáñez,,MTCH
+47,person_exact_norm,natural_person,Fernandez Ordonez Diego,Diego Fernández Ordoñez,,MTCH
+48,person_exact_norm,natural_person,LAURA NUNEZ GONZALEZ,Laura Núñez González,,MTCH
+49,person_exact_norm,natural_person,Jose Ibanez Munoz,José Ibáñez Muñoz,,MTCH
+50,person_exact_norm,natural_person,Sr. María Hernández Castaño,María Hernández Castaño,,MTCH
+51,person_exact_norm,natural_person,Castano Sanchez Lucia,Lucía Castaño Sánchez,,MTCH
+52,person_exact_norm,natural_person,ANGEL RUIZ PENA,Ángel Ruiz Peña,,MTCH
+53,person_exact_norm,natural_person,Sofia Martinez Gutierrez,Sofía Martínez Gutiérrez,,MTCH
+54,person_exact_norm,natural_person,Sr. Andrés Rodríguez Martínez,Andrés Rodríguez Martínez,,MTCH
+55,person_exact_norm,natural_person,Gomez Nunez Raul,Raúl Gómez Núñez,,MTCH
+56,person_exact_norm,natural_person,MONICA MUNOZ ALVAREZ,Mónica Muñoz Álvarez,,MTCH
+57,person_exact_norm,natural_person,Alvaro Vazquez Lopez,Álvaro Vázquez López,,MTCH
+58,person_exact_norm,natural_person,Sr. Inés Gutiérrez Gómez,Inés Gutiérrez Gómez,,MTCH
+59,person_exact_norm,natural_person,Diaz Hernandez Oscar,Óscar Díaz Hernández,,MTCH
+60,person_exact_norm,natural_person,RUBEN LOPEZ GARCIA,Rubén López García,,MTCH
+61,person_exact_norm,natural_person,Adrian Gonzalez Perez,Adrián González Pérez,,MTCH
+62,person_exact_norm,natural_person,Sr. Núria Pérez Vázquez,Núria Pérez Vázquez,,MTCH
+63,person_exact_norm,natural_person,Pena Ruiz Begona,Begoña Peña Ruiz,,MTCH
+64,person_exact_norm,natural_person,INIGO JIMENEZ FERNANDEZ,Íñigo Jiménez Fernández,,MTCH
+65,person_exact_norm,natural_person,Carlos Alvarez Jimenez,Carlos Álvarez Jiménez,,MTCH
+66,person_exact_norm,natural_person,Sr. Elena Ordoñez Díaz,Elena Ordoñez Díaz,,MTCH
+67,person_exact_norm,natural_person,Garcia Rodriguez Javier,Javier García Rodríguez,,MTCH
+68,person_exact_norm,natural_person,PAULA SANCHEZ IBANEZ,Paula Sánchez Ibáñez,,MTCH
+69,person_exact_norm,natural_person,Martin Fernandez Ordonez,Martín Fernández Ordoñez,,MTCH
+70,person_exact_norm,natural_person,Sr. Carmen Núñez González,Carmen Núñez González,,MTCH
+71,person_exact_norm,natural_person,Ibanez Munoz Diego,Diego Ibáñez Muñoz,,MTCH
+72,person_exact_norm,natural_person,LAURA HERNANDEZ CASTANO,Laura Hernández Castaño,,MTCH
+73,person_exact_norm,natural_person,Jose Castano Sanchez,José Castaño Sánchez,,MTCH
+74,person_exact_norm,natural_person,Sr. María Ruiz Peña,María Ruiz Peña,,MTCH
+75,person_exact_norm,natural_person,Martinez Gutierrez Lucia,Lucía Martínez Gutiérrez,,MTCH
+76,person_exact_norm,natural_person,ANGEL RODRIGUEZ MARTINEZ,Ángel Rodríguez Martínez,,MTCH
+77,person_exact_norm,natural_person,Sofia Gomez Nunez,Sofía Gómez Núñez,,MTCH
+78,person_exact_norm,natural_person,Sr. Andrés Muñoz Álvarez,Andrés Muñoz Álvarez,,MTCH
+79,person_exact_norm,natural_person,Vazquez Lopez Raul,Raúl Vázquez López,,MTCH
+80,person_exact_norm,natural_person,MONICA GUTIERREZ GOMEZ,Mónica Gutiérrez Gómez,,MTCH
+81,person_exact_norm,natural_person,Alvaro Diaz Hernandez,Álvaro Díaz Hernández,,MTCH
+82,person_exact_norm,natural_person,Sr. Inés López García,Inés López García,,MTCH
+83,person_exact_norm,natural_person,Gonzalez Perez Oscar,Óscar González Pérez,,MTCH
+84,person_exact_norm,natural_person,RUBEN PEREZ VAZQUEZ,Rubén Pérez Vázquez,,MTCH
+85,person_exact_norm,natural_person,Adrian Pena Ruiz,Adrián Peña Ruiz,,MTCH
+86,person_exact_norm,natural_person,Sr. Núria Jiménez Fernández,Núria Jiménez Fernández,,MTCH
+87,person_exact_norm,natural_person,Alvarez Jimenez Begona,Begoña Álvarez Jiménez,,MTCH
+88,person_exact_norm,natural_person,INIGO ORDONEZ DIAZ,Íñigo Ordoñez Díaz,,MTCH
+89,person_exact_norm,natural_person,Carlos Garcia Rodriguez,Carlos García Rodríguez,,MTCH
+90,person_exact_norm,natural_person,Sr. Elena Sánchez Ibáñez,Elena Sánchez Ibáñez,,MTCH
+91,person_exact_norm,natural_person,Fernandez Ordonez Javier,Javier Fernández Ordoñez,,MTCH
+92,person_exact_norm,natural_person,PAULA NUNEZ GONZALEZ,Paula Núñez González,,MTCH
+93,person_exact_norm,natural_person,Martin Ibanez Munoz,Martín Ibáñez Muñoz,,MTCH
+94,person_exact_norm,natural_person,Sr. Carmen Hernández Castaño,Carmen Hernández Castaño,,MTCH
+95,person_exact_norm,natural_person,Castano Sanchez Diego,Diego Castaño Sánchez,,MTCH
+96,person_exact_norm,natural_person,LAURA RUIZ PENA,Laura Ruiz Peña,,MTCH
+97,person_exact_norm,natural_person,Jose Martinez Gutierrez,José Martínez Gutiérrez,,MTCH
+98,person_exact_norm,natural_person,Sr. María Rodríguez Martínez,María Rodríguez Martínez,,MTCH
+99,person_exact_norm,natural_person,Gomez Nunez Lucia,Lucía Gómez Núñez,,MTCH
+100,person_exact_norm,natural_person,ANGEL MUNOZ ALVAREZ,Ángel Muñoz Álvarez,,MTCH
+101,eu_person_norm,natural_person,Jurgen Muller,Jürgen Müller,,MTCH
+102,eu_person_norm,natural_person,FRANCOIS COEUR,François Cœur,,MTCH
+103,eu_person_norm,natural_person,Soren Ostergaard,Søren Østergaard,,MTCH
+104,eu_person_norm,natural_person,LUKASZ ZOLKIEWSKI,Łukasz Żółkiewski,,MTCH
+105,eu_person_norm,natural_person,Gunther Weiss,Günther Weiß,,MTCH
+106,eu_person_norm,natural_person,BARBEL SCHRODER,Bärbel Schröder,,MTCH
+107,eu_person_norm,natural_person,Sean OConnor,Seán O'Connor,,MTCH
+108,eu_person_norm,natural_person,CHIARA DANGELO,Chiara D'Angelo,,MTCH
+109,eu_person_norm,natural_person,Jan Berg,Jan van der Berg,,MTCH
+110,eu_person_norm,natural_person,PIETER VRIES,Pieter de Vries,,MTCH
+111,eu_person_norm,natural_person,Dorde Petrovic,Đorđe Petrović,,MTCH
+112,eu_person_norm,natural_person,THORDUR JONSSON,Þórður Jónsson,,MTCH
+113,eu_person_norm,natural_person,Bjorn Lindqvist,Björn Lindqvist,,MTCH
+114,eu_person_norm,natural_person,HELENE LEFEVRE,Hélène Lefèvre,,MTCH
+115,eu_person_norm,natural_person,Matteo Niccolo Conti,Matteo Niccolò Conti,,MTCH
+116,eu_person_norm,natural_person,KATARZYNA WISNIEWSKA,Katarzyna Wiśniewska,,MTCH
+117,eu_person_norm,natural_person,Jurgen Muller,Jürgen Müller,,MTCH
+118,eu_person_norm,natural_person,FRANCOIS COEUR,François Cœur,,MTCH
+119,eu_person_norm,natural_person,Soren Ostergaard,Søren Østergaard,,MTCH
+120,eu_person_norm,natural_person,LUKASZ ZOLKIEWSKI,Łukasz Żółkiewski,,MTCH
+121,eu_person_norm,natural_person,Gunther Weiss,Günther Weiß,,MTCH
+122,eu_person_norm,natural_person,BARBEL SCHRODER,Bärbel Schröder,,MTCH
+123,eu_person_norm,natural_person,Sean OConnor,Seán O'Connor,,MTCH
+124,eu_person_norm,natural_person,CHIARA DANGELO,Chiara D'Angelo,,MTCH
+125,eu_person_norm,natural_person,Jan Berg,Jan van der Berg,,MTCH
+126,eu_person_norm,natural_person,PIETER VRIES,Pieter de Vries,,MTCH
+127,eu_person_norm,natural_person,Dorde Petrovic,Đorđe Petrović,,MTCH
+128,eu_person_norm,natural_person,THORDUR JONSSON,Þórður Jónsson,,MTCH
+129,eu_person_norm,natural_person,Bjorn Lindqvist,Björn Lindqvist,,MTCH
+130,eu_person_norm,natural_person,HELENE LEFEVRE,Hélène Lefèvre,,MTCH
+131,eu_person_norm,natural_person,Matteo Niccolo Conti,Matteo Niccolò Conti,,MTCH
+132,eu_person_norm,natural_person,KATARZYNA WISNIEWSKA,Katarzyna Wiśniewska,,MTCH
+133,eu_person_norm,natural_person,Jurgen Muller,Jürgen Müller,,MTCH
+134,eu_person_norm,natural_person,FRANCOIS COEUR,François Cœur,,MTCH
+135,eu_person_norm,natural_person,Soren Ostergaard,Søren Østergaard,,MTCH
+136,eu_person_norm,natural_person,LUKASZ ZOLKIEWSKI,Łukasz Żółkiewski,,MTCH
+137,eu_person_norm,natural_person,Gunther Weiss,Günther Weiß,,MTCH
+138,eu_person_norm,natural_person,BARBEL SCHRODER,Bärbel Schröder,,MTCH
+139,eu_person_norm,natural_person,Sean OConnor,Seán O'Connor,,MTCH
+140,eu_person_norm,natural_person,CHIARA DANGELO,Chiara D'Angelo,,MTCH
+141,eu_person_norm,natural_person,Jan Berg,Jan van der Berg,,MTCH
+142,eu_person_norm,natural_person,PIETER VRIES,Pieter de Vries,,MTCH
+143,eu_person_norm,natural_person,Dorde Petrovic,Đorđe Petrović,,MTCH
+144,eu_person_norm,natural_person,THORDUR JONSSON,Þórður Jónsson,,MTCH
+145,eu_person_norm,natural_person,Bjorn Lindqvist,Björn Lindqvist,,MTCH
+146,eu_person_norm,natural_person,HELENE LEFEVRE,Hélène Lefèvre,,MTCH
+147,eu_person_norm,natural_person,Matteo Niccolo Conti,Matteo Niccolò Conti,,MTCH
+148,eu_person_norm,natural_person,KATARZYNA WISNIEWSKA,Katarzyna Wiśniewska,,MTCH
+149,eu_person_norm,natural_person,Jurgen Muller,Jürgen Müller,,MTCH
+150,eu_person_norm,natural_person,FRANCOIS COEUR,François Cœur,,MTCH
+151,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+152,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+153,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+154,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+155,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+156,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+157,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+158,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+159,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+160,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+161,legal_exact_or_trade,legal_entity,Boulangerie Lumiere E.U.R.L.,Boulangerie Lumière S.A.R.L.,Lumiere,MTCH
+162,legal_exact_or_trade,legal_entity,AeroFr,Aéronautique Française S.A.S.,AeroFr,MTCH
+163,legal_exact_or_trade,legal_entity,Automobili Veloci SPA,Automobili Veloci S.p.A.,Veloci,MTCH
+164,legal_exact_or_trade,legal_entity,Caffetteria Milano S.r.l.s.,Caffetteria Milano S.r.l.,CaffeMil,MTCH
+165,legal_exact_or_trade,legal_entity,OrlenEn,Orlen Energia Sp. z o.o.,OrlenEn,MTCH
+166,legal_exact_or_trade,legal_entity,Comercio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,MTCH
+167,legal_exact_or_trade,legal_entity,Cooperativa Agricola Norte S.Coop.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,MTCH
+168,legal_exact_or_trade,legal_entity,NordSys,Nordic Systems Oy,NordSys,MTCH
+169,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+170,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+171,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+172,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+173,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+174,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+175,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+176,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+177,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+178,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+179,legal_exact_or_trade,legal_entity,Boulangerie Lumiere E.U.R.L.,Boulangerie Lumière S.A.R.L.,Lumiere,MTCH
+180,legal_exact_or_trade,legal_entity,AeroFr,Aéronautique Française S.A.S.,AeroFr,MTCH
+181,legal_exact_or_trade,legal_entity,Automobili Veloci SPA,Automobili Veloci S.p.A.,Veloci,MTCH
+182,legal_exact_or_trade,legal_entity,Caffetteria Milano S.r.l.s.,Caffetteria Milano S.r.l.,CaffeMil,MTCH
+183,legal_exact_or_trade,legal_entity,OrlenEn,Orlen Energia Sp. z o.o.,OrlenEn,MTCH
+184,legal_exact_or_trade,legal_entity,Comercio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,MTCH
+185,legal_exact_or_trade,legal_entity,Cooperativa Agricola Norte S.Coop.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,MTCH
+186,legal_exact_or_trade,legal_entity,NordSys,Nordic Systems Oy,NordSys,MTCH
+187,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+188,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+189,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+190,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+191,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+192,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+193,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+194,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+195,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+196,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+197,legal_exact_or_trade,legal_entity,Boulangerie Lumiere E.U.R.L.,Boulangerie Lumière S.A.R.L.,Lumiere,MTCH
+198,legal_exact_or_trade,legal_entity,AeroFr,Aéronautique Française S.A.S.,AeroFr,MTCH
+199,legal_exact_or_trade,legal_entity,Automobili Veloci SPA,Automobili Veloci S.p.A.,Veloci,MTCH
+200,legal_exact_or_trade,legal_entity,Caffetteria Milano S.r.l.s.,Caffetteria Milano S.r.l.,CaffeMil,MTCH
+201,legal_exact_or_trade,legal_entity,OrlenEn,Orlen Energia Sp. z o.o.,OrlenEn,MTCH
+202,legal_exact_or_trade,legal_entity,Comercio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,MTCH
+203,legal_exact_or_trade,legal_entity,Cooperativa Agricola Norte S.Coop.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,MTCH
+204,legal_exact_or_trade,legal_entity,NordSys,Nordic Systems Oy,NordSys,MTCH
+205,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+206,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+207,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+208,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+209,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+210,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+211,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+212,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+213,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+214,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+215,legal_exact_or_trade,legal_entity,Boulangerie Lumiere E.U.R.L.,Boulangerie Lumière S.A.R.L.,Lumiere,MTCH
+216,legal_exact_or_trade,legal_entity,AeroFr,Aéronautique Française S.A.S.,AeroFr,MTCH
+217,legal_exact_or_trade,legal_entity,Automobili Veloci SPA,Automobili Veloci S.p.A.,Veloci,MTCH
+218,legal_exact_or_trade,legal_entity,Caffetteria Milano S.r.l.s.,Caffetteria Milano S.r.l.,CaffeMil,MTCH
+219,legal_exact_or_trade,legal_entity,OrlenEn,Orlen Energia Sp. z o.o.,OrlenEn,MTCH
+220,legal_exact_or_trade,legal_entity,Comercio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,MTCH
+221,legal_exact_or_trade,legal_entity,Cooperativa Agricola Norte S.Coop.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,MTCH
+222,legal_exact_or_trade,legal_entity,NordSys,Nordic Systems Oy,NordSys,MTCH
+223,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+224,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+225,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+226,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+227,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+228,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+229,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+230,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+231,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+232,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+233,legal_exact_or_trade,legal_entity,Boulangerie Lumiere E.U.R.L.,Boulangerie Lumière S.A.R.L.,Lumiere,MTCH
+234,legal_exact_or_trade,legal_entity,AeroFr,Aéronautique Française S.A.S.,AeroFr,MTCH
+235,legal_exact_or_trade,legal_entity,Automobili Veloci SPA,Automobili Veloci S.p.A.,Veloci,MTCH
+236,legal_exact_or_trade,legal_entity,Caffetteria Milano S.r.l.s.,Caffetteria Milano S.r.l.,CaffeMil,MTCH
+237,legal_exact_or_trade,legal_entity,OrlenEn,Orlen Energia Sp. z o.o.,OrlenEn,MTCH
+238,legal_exact_or_trade,legal_entity,Comercio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,MTCH
+239,legal_exact_or_trade,legal_entity,Cooperativa Agricola Norte S.Coop.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,MTCH
+240,legal_exact_or_trade,legal_entity,NordSys,Nordic Systems Oy,NordSys,MTCH
+241,legal_exact_or_trade,legal_entity,Construcciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,MTCH
+242,legal_exact_or_trade,legal_entity,Tecnologias Avanzadas Sur S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,MTCH
+243,legal_exact_or_trade,legal_entity,LogiMed,Logística Mediterránea S.A.,LogiMed,MTCH
+244,legal_exact_or_trade,legal_entity,Industria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,MTCH
+245,legal_exact_or_trade,legal_entity,Energias Renovables Ibericas S.A.,Energías Renovables Ibéricas S.A.U.,IberSol,MTCH
+246,legal_exact_or_trade,legal_entity,MullerTech,Müller Maschinenbau GmbH,MullerTech,MTCH
+247,legal_exact_or_trade,legal_entity,Weiss Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,MTCH
+248,legal_exact_or_trade,legal_entity,Schroeder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,MTCH
+249,legal_exact_or_trade,legal_entity,NedPay,Nederlandse Betalingen B.V.,NedPay,MTCH
+250,legal_exact_or_trade,legal_entity,ING Bank NV,ING Bank N.V.,ING,MTCH
+251,person_initial,natural_person,L. Lopez Sanchez,Lucía López Sánchez,,CMTC
+252,person_initial,natural_person,A. Fernandez Pena,Ángel Fernández Peña,,CMTC
+253,person_initial,natural_person,S. Munoz Gutierrez,Sofía Muñoz Gutiérrez,,CMTC
+254,person_initial,natural_person,A. Alvarez Martinez,Andrés Álvarez Martínez,,CMTC
+255,person_initial,natural_person,R. Ruiz Nunez,Raúl Ruiz Núñez,,CMTC
+256,person_initial,natural_person,M. Gonzalez Alvarez,Mónica González Álvarez,,CMTC
+257,person_initial,natural_person,A. Nunez Lopez,Álvaro Núñez López,,CMTC
+258,person_initial,natural_person,I. Vazquez Gomez,Inés Vázquez Gómez,,CMTC
+259,person_initial,natural_person,O. Ordonez Hernandez,Óscar Ordoñez Hernández,,CMTC
+260,person_initial,natural_person,R. Martinez Garcia,Rubén Martínez García,,CMTC
+261,person_initial,natural_person,A. Perez Perez,Adrián Pérez Pérez,,CMTC
+262,person_initial,natural_person,N. Ibanez Vazquez,Núria Ibáñez Vázquez,,CMTC
+263,person_initial,natural_person,B. Gutierrez Ruiz,Begoña Gutiérrez Ruiz,,CMTC
+264,person_initial,natural_person,I. Garcia Fernandez,Íñigo García Fernández,,CMTC
+265,person_initial,natural_person,C. Rodriguez Jimenez,Carlos Rodríguez Jiménez,,CMTC
+266,person_initial,natural_person,E. Pena Diaz,Elena Peña Díaz,,CMTC
+267,person_initial,natural_person,J. Hernandez Rodriguez,Javier Hernández Rodríguez,,CMTC
+268,person_initial,natural_person,P. Diaz Ibanez,Paula Díaz Ibáñez,,CMTC
+269,person_initial,natural_person,M. Sanchez Ordonez,Martín Sánchez Ordoñez,,CMTC
+270,person_initial,natural_person,C. Gomez Gonzalez,Carmen Gómez González,,CMTC
+271,person_initial,natural_person,D. Jimenez Munoz,Diego Jiménez Muñoz,,CMTC
+272,person_initial,natural_person,L. Castano Castano,Laura Castaño Castaño,,CMTC
+273,person_initial,natural_person,J. Lopez Sanchez,José López Sánchez,,CMTC
+274,person_initial,natural_person,M. Fernandez Pena,María Fernández Peña,,CMTC
+275,person_initial,natural_person,L. Munoz Gutierrez,Lucía Muñoz Gutiérrez,,CMTC
+276,person_initial,natural_person,A. Alvarez Martinez,Ángel Álvarez Martínez,,CMTC
+277,person_initial,natural_person,S. Ruiz Nunez,Sofía Ruiz Núñez,,CMTC
+278,person_initial,natural_person,A. Gonzalez Alvarez,Andrés González Álvarez,,CMTC
+279,person_initial,natural_person,R. Nunez Lopez,Raúl Núñez López,,CMTC
+280,person_initial,natural_person,M. Vazquez Gomez,Mónica Vázquez Gómez,,CMTC
+281,person_initial,natural_person,A. Ordonez Hernandez,Álvaro Ordoñez Hernández,,CMTC
+282,person_initial,natural_person,I. Martinez Garcia,Inés Martínez García,,CMTC
+283,person_initial,natural_person,O. Perez Perez,Óscar Pérez Pérez,,CMTC
+284,person_initial,natural_person,R. Ibanez Vazquez,Rubén Ibáñez Vázquez,,CMTC
+285,person_initial,natural_person,A. Gutierrez Ruiz,Adrián Gutiérrez Ruiz,,CMTC
+286,person_initial,natural_person,N. Garcia Fernandez,Núria García Fernández,,CMTC
+287,person_initial,natural_person,B. Rodriguez Jimenez,Begoña Rodríguez Jiménez,,CMTC
+288,person_initial,natural_person,I. Pena Diaz,Íñigo Peña Díaz,,CMTC
+289,person_initial,natural_person,C. Hernandez Rodriguez,Carlos Hernández Rodríguez,,CMTC
+290,person_initial,natural_person,E. Diaz Ibanez,Elena Díaz Ibáñez,,CMTC
+291,person_initial,natural_person,J. Sanchez Ordonez,Javier Sánchez Ordoñez,,CMTC
+292,person_initial,natural_person,P. Gomez Gonzalez,Paula Gómez González,,CMTC
+293,person_initial,natural_person,M. Jimenez Munoz,Martín Jiménez Muñoz,,CMTC
+294,person_initial,natural_person,C. Castano Castano,Carmen Castaño Castaño,,CMTC
+295,person_initial,natural_person,D. Lopez Sanchez,Diego López Sánchez,,CMTC
+296,person_initial,natural_person,L. Fernandez Pena,Laura Fernández Peña,,CMTC
+297,person_initial,natural_person,J. Munoz Gutierrez,José Muñoz Gutiérrez,,CMTC
+298,person_initial,natural_person,M. Alvarez Martinez,María Álvarez Martínez,,CMTC
+299,person_initial,natural_person,L. Ruiz Nunez,Lucía Ruiz Núñez,,CMTC
+300,person_initial,natural_person,A. Gonzalez Alvarez,Ángel González Álvarez,,CMTC
+301,person_omitted_surname,natural_person,Sofia Martinez,Sofía Martínez González,,CMTC
+302,person_omitted_surname,natural_person,Andres Rodriguez,Andrés Rodríguez Hernández,,CMTC
+303,person_omitted_surname,natural_person,Raul Gomez,Raúl Gómez González,,CMTC
+304,person_omitted_surname,natural_person,Monica Munoz,Mónica Muñoz Hernández,,CMTC
+305,person_omitted_surname,natural_person,Alvaro Vazquez,Álvaro Vázquez González,,CMTC
+306,person_omitted_surname,natural_person,Ines Gutierrez,Inés Gutiérrez Hernández,,CMTC
+307,person_omitted_surname,natural_person,Oscar Diaz,Óscar Díaz González,,CMTC
+308,person_omitted_surname,natural_person,Ruben Lopez,Rubén López Hernández,,CMTC
+309,person_omitted_surname,natural_person,Adrian Gonzalez,Adrián González González,,CMTC
+310,person_omitted_surname,natural_person,Nuria Perez,Núria Pérez Hernández,,CMTC
+311,person_omitted_surname,natural_person,Begona Pena,Begoña Peña González,,CMTC
+312,person_omitted_surname,natural_person,Inigo Jimenez,Íñigo Jiménez Hernández,,CMTC
+313,person_omitted_surname,natural_person,Carlos Alvarez,Carlos Álvarez González,,CMTC
+314,person_omitted_surname,natural_person,Elena Ordonez,Elena Ordoñez Hernández,,CMTC
+315,person_omitted_surname,natural_person,Javier Garcia,Javier García González,,CMTC
+316,person_omitted_surname,natural_person,Paula Sanchez,Paula Sánchez Hernández,,CMTC
+317,person_omitted_surname,natural_person,Martin Fernandez,Martín Fernández González,,CMTC
+318,person_omitted_surname,natural_person,Carmen Nunez,Carmen Núñez Hernández,,CMTC
+319,person_omitted_surname,natural_person,Diego Ibanez,Diego Ibáñez González,,CMTC
+320,person_omitted_surname,natural_person,Laura Hernandez,Laura Hernández Hernández,,CMTC
+321,person_omitted_surname,natural_person,Jose Castano,José Castaño González,,CMTC
+322,person_omitted_surname,natural_person,Maria Ruiz,María Ruiz Hernández,,CMTC
+323,person_omitted_surname,natural_person,Lucia Martinez,Lucía Martínez González,,CMTC
+324,person_omitted_surname,natural_person,Angel Rodriguez,Ángel Rodríguez Hernández,,CMTC
+325,person_omitted_surname,natural_person,Sofia Gomez,Sofía Gómez González,,CMTC
+326,person_omitted_surname,natural_person,Andres Munoz,Andrés Muñoz Hernández,,CMTC
+327,person_omitted_surname,natural_person,Raul Vazquez,Raúl Vázquez González,,CMTC
+328,person_omitted_surname,natural_person,Monica Gutierrez,Mónica Gutiérrez Hernández,,CMTC
+329,person_omitted_surname,natural_person,Alvaro Diaz,Álvaro Díaz González,,CMTC
+330,person_omitted_surname,natural_person,Ines Lopez,Inés López Hernández,,CMTC
+331,person_omitted_surname,natural_person,Oscar Gonzalez,Óscar González González,,CMTC
+332,person_omitted_surname,natural_person,Ruben Perez,Rubén Pérez Hernández,,CMTC
+333,person_omitted_surname,natural_person,Adrian Pena,Adrián Peña González,,CMTC
+334,person_omitted_surname,natural_person,Nuria Jimenez,Núria Jiménez Hernández,,CMTC
+335,person_omitted_surname,natural_person,Begona Alvarez,Begoña Álvarez González,,CMTC
+336,person_omitted_surname,natural_person,Inigo Ordonez,Íñigo Ordoñez Hernández,,CMTC
+337,person_omitted_surname,natural_person,Carlos Garcia,Carlos García González,,CMTC
+338,person_omitted_surname,natural_person,Elena Sanchez,Elena Sánchez Hernández,,CMTC
+339,person_omitted_surname,natural_person,Javier Fernandez,Javier Fernández González,,CMTC
+340,person_omitted_surname,natural_person,Paula Nunez,Paula Núñez Hernández,,CMTC
+341,person_omitted_surname,natural_person,Martin Ibanez,Martín Ibáñez González,,CMTC
+342,person_omitted_surname,natural_person,Carmen Hernandez,Carmen Hernández Hernández,,CMTC
+343,person_omitted_surname,natural_person,Diego Castano,Diego Castaño González,,CMTC
+344,person_omitted_surname,natural_person,Laura Ruiz,Laura Ruiz Hernández,,CMTC
+345,person_omitted_surname,natural_person,Jose Martinez,José Martínez González,,CMTC
+346,person_omitted_surname,natural_person,Maria Rodriguez,María Rodríguez Hernández,,CMTC
+347,person_omitted_surname,natural_person,Lucia Gomez,Lucía Gómez González,,CMTC
+348,person_omitted_surname,natural_person,Angel Munoz,Ángel Muñoz Hernández,,CMTC
+349,person_omitted_surname,natural_person,Sofia Vazquez,Sofía Vázquez González,,CMTC
+350,person_omitted_surname,natural_person,Andres Gutierrez,Andrés Gutiérrez Hernández,,CMTC
+351,person_transposition_typo,natural_person,Raul Lpoez Nueez,Raúl López Núñez,,CMTC
+352,person_transposition_typo,natural_person,Monica Sacnhez Vazeuez,Mónica Sánchez Vázquez,,CMTC
+353,person_transposition_typo,natural_person,Alvaro Rodirguez Ordenez,Álvaro Rodríguez Ordoñez,,CMTC
+354,person_transposition_typo,natural_person,Ines Preez Martenez,Inés Pérez Martínez,,CMTC
+355,person_transposition_typo,natural_person,Oscar Nnuez Peeez,Óscar Núñez Pérez,,CMTC
+356,person_transposition_typo,natural_person,Ruben Mnuoz Ibaeez,Rubén Muñoz Ibáñez,,CMTC
+357,person_transposition_typo,natural_person,Adrian Jiemnez Gutiarrez,Adrián Jiménez Gutiérrez,,CMTC
+358,person_transposition_typo,natural_person,Nuria Heranndez Gareia,Núria Hernández García,,CMTC
+359,person_transposition_typo,natural_person,Begona Guteirrez Rodreguez,Begoña Gutiérrez Rodríguez,,CMTC
+360,person_transposition_typo,natural_person,Inigo Orodnez Pena,Íñigo Ordoñez Peña,,CMTC
+361,person_transposition_typo,natural_person,Carlos Riuz Hernendez,Carlos Ruiz Hernández,,CMTC
+362,person_transposition_typo,natural_person,Elena Lpoez Diaz,Elena López Díaz,,CMTC
+363,person_transposition_typo,natural_person,Javier Sacnhez Sanehez,Javier Sánchez Sánchez,,CMTC
+364,person_transposition_typo,natural_person,Paula Rodirguez Goeez,Paula Rodríguez Gómez,,CMTC
+365,person_transposition_typo,natural_person,Martin Preez Jimanez,Martín Pérez Jiménez,,CMTC
+366,person_transposition_typo,natural_person,Carmen Nnuez Caseano,Carmen Núñez Castaño,,CMTC
+367,person_transposition_typo,natural_person,Diego Mnuoz Loeez,Diego Muñoz López,,CMTC
+368,person_transposition_typo,natural_person,Laura Jiemnez Fernendez,Laura Jiménez Fernández,,CMTC
+369,person_transposition_typo,natural_person,Jose Heranndez Mueoz,José Hernández Muñoz,,CMTC
+370,person_transposition_typo,natural_person,Maria Guteirrez Alverez,María Gutiérrez Álvarez,,CMTC
+371,person_transposition_typo,natural_person,Lucia Orodnez Ruiz,Lucía Ordoñez Ruiz,,CMTC
+372,person_transposition_typo,natural_person,Angel Riuz Gonzelez,Ángel Ruiz González,,CMTC
+373,person_transposition_typo,natural_person,Sofia Lpoez Nueez,Sofía López Núñez,,CMTC
+374,person_transposition_typo,natural_person,Andres Sacnhez Vazeuez,Andrés Sánchez Vázquez,,CMTC
+375,person_transposition_typo,natural_person,Raul Rodirguez Ordenez,Raúl Rodríguez Ordoñez,,CMTC
+376,person_transposition_typo,natural_person,Monica Preez Martenez,Mónica Pérez Martínez,,CMTC
+377,person_transposition_typo,natural_person,Alvaro Nnuez Peeez,Álvaro Núñez Pérez,,CMTC
+378,person_transposition_typo,natural_person,Ines Mnuoz Ibaeez,Inés Muñoz Ibáñez,,CMTC
+379,person_transposition_typo,natural_person,Oscar Jiemnez Gutiarrez,Óscar Jiménez Gutiérrez,,CMTC
+380,person_transposition_typo,natural_person,Ruben Heranndez Gareia,Rubén Hernández García,,CMTC
+381,person_transposition_typo,natural_person,Adrian Guteirrez Rodreguez,Adrián Gutiérrez Rodríguez,,CMTC
+382,person_transposition_typo,natural_person,Nuria Orodnez Pena,Núria Ordoñez Peña,,CMTC
+383,person_transposition_typo,natural_person,Begona Riuz Hernendez,Begoña Ruiz Hernández,,CMTC
+384,person_transposition_typo,natural_person,Inigo Lpoez Diaz,Íñigo López Díaz,,CMTC
+385,person_transposition_typo,natural_person,Carlos Sacnhez Sanehez,Carlos Sánchez Sánchez,,CMTC
+386,person_transposition_typo,natural_person,Elena Rodirguez Goeez,Elena Rodríguez Gómez,,CMTC
+387,person_transposition_typo,natural_person,Javier Preez Jimanez,Javier Pérez Jiménez,,CMTC
+388,person_transposition_typo,natural_person,Paula Nnuez Caseano,Paula Núñez Castaño,,CMTC
+389,person_transposition_typo,natural_person,Martin Mnuoz Loeez,Martín Muñoz López,,CMTC
+390,person_transposition_typo,natural_person,Carmen Jiemnez Fernendez,Carmen Jiménez Fernández,,CMTC
+391,person_transposition_typo,natural_person,Diego Heranndez Mueoz,Diego Hernández Muñoz,,CMTC
+392,person_transposition_typo,natural_person,Laura Guteirrez Alverez,Laura Gutiérrez Álvarez,,CMTC
+393,person_transposition_typo,natural_person,Jose Orodnez Ruiz,José Ordoñez Ruiz,,CMTC
+394,person_transposition_typo,natural_person,Maria Riuz Gonzelez,María Ruiz González,,CMTC
+395,person_transposition_typo,natural_person,Lucia Lpoez Nueez,Lucía López Núñez,,CMTC
+396,person_transposition_typo,natural_person,Angel Sacnhez Vazeuez,Ángel Sánchez Vázquez,,CMTC
+397,person_transposition_typo,natural_person,Sofia Rodirguez Ordenez,Sofía Rodríguez Ordoñez,,CMTC
+398,person_transposition_typo,natural_person,Andres Preez Martenez,Andrés Pérez Martínez,,CMTC
+399,person_transposition_typo,natural_person,Raul Nnuez Peeez,Raúl Núñez Pérez,,CMTC
+400,person_transposition_typo,natural_person,Monica Mnuoz Ibaeez,Mónica Muñoz Ibáñez,,CMTC
+401,person_phonetic,natural_person,Juan Basques Lopez,Juan Vázquez López,,CMTC
+402,person_phonetic,natural_person,Maria Gimenes Peres,María Jiménez Pérez,,CMTC
+403,person_phonetic,natural_person,Carlos Ernandes Dias,Carlos Hernández Díaz,,CMTC
+404,person_phonetic,natural_person,Elena Kastiyo Ruis,Elena Castillo Ruiz,,CMTC
+405,person_phonetic,natural_person,Jose Sanches Gonsales,José Sánchez González,,CMTC
+406,person_phonetic,natural_person,Lucia Albares Gutierres,Lucía Álvarez Gutiérrez,,CMTC
+407,person_phonetic,natural_person,Andres Martines Lopes,Andrés Martínez López,,CMTC
+408,person_phonetic,natural_person,Sofia Fernandes Rodriges,Sofía Fernández Rodríguez,,CMTC
+409,person_phonetic,natural_person,Jurgen Mueller,Jürgen Müller,,CMTC
+410,person_phonetic,natural_person,Barbel Schroeder,Bärbel Schröder,,CMTC
+411,person_phonetic,natural_person,Juan Basques Lopez,Juan Vázquez López,,CMTC
+412,person_phonetic,natural_person,Maria Gimenes Peres,María Jiménez Pérez,,CMTC
+413,person_phonetic,natural_person,Carlos Ernandes Dias,Carlos Hernández Díaz,,CMTC
+414,person_phonetic,natural_person,Elena Kastiyo Ruis,Elena Castillo Ruiz,,CMTC
+415,person_phonetic,natural_person,Jose Sanches Gonsales,José Sánchez González,,CMTC
+416,person_phonetic,natural_person,Lucia Albares Gutierres,Lucía Álvarez Gutiérrez,,CMTC
+417,person_phonetic,natural_person,Andres Martines Lopes,Andrés Martínez López,,CMTC
+418,person_phonetic,natural_person,Sofia Fernandes Rodriges,Sofía Fernández Rodríguez,,CMTC
+419,person_phonetic,natural_person,Jurgen Mueller,Jürgen Müller,,CMTC
+420,person_phonetic,natural_person,Barbel Schroeder,Bärbel Schröder,,CMTC
+421,person_phonetic,natural_person,Juan Basques Lopez,Juan Vázquez López,,CMTC
+422,person_phonetic,natural_person,Maria Gimenes Peres,María Jiménez Pérez,,CMTC
+423,person_phonetic,natural_person,Carlos Ernandes Dias,Carlos Hernández Díaz,,CMTC
+424,person_phonetic,natural_person,Elena Kastiyo Ruis,Elena Castillo Ruiz,,CMTC
+425,person_phonetic,natural_person,Jose Sanches Gonsales,José Sánchez González,,CMTC
+426,person_phonetic,natural_person,Lucia Albares Gutierres,Lucía Álvarez Gutiérrez,,CMTC
+427,person_phonetic,natural_person,Andres Martines Lopes,Andrés Martínez López,,CMTC
+428,person_phonetic,natural_person,Sofia Fernandes Rodriges,Sofía Fernández Rodríguez,,CMTC
+429,person_phonetic,natural_person,Jurgen Mueller,Jürgen Müller,,CMTC
+430,person_phonetic,natural_person,Barbel Schroeder,Bärbel Schröder,,CMTC
+431,person_phonetic,natural_person,Juan Basques Lopez,Juan Vázquez López,,CMTC
+432,person_phonetic,natural_person,Maria Gimenes Peres,María Jiménez Pérez,,CMTC
+433,person_phonetic,natural_person,Carlos Ernandes Dias,Carlos Hernández Díaz,,CMTC
+434,person_phonetic,natural_person,Elena Kastiyo Ruis,Elena Castillo Ruiz,,CMTC
+435,person_phonetic,natural_person,Jose Sanches Gonsales,José Sánchez González,,CMTC
+436,person_phonetic,natural_person,Lucia Albares Gutierres,Lucía Álvarez Gutiérrez,,CMTC
+437,person_phonetic,natural_person,Andres Martines Lopes,Andrés Martínez López,,CMTC
+438,person_phonetic,natural_person,Sofia Fernandes Rodriges,Sofía Fernández Rodríguez,,CMTC
+439,person_phonetic,natural_person,Jurgen Mueller,Jürgen Müller,,CMTC
+440,person_phonetic,natural_person,Barbel Schroeder,Bärbel Schröder,,CMTC
+441,person_phonetic,natural_person,Juan Basques Lopez,Juan Vázquez López,,CMTC
+442,person_phonetic,natural_person,Maria Gimenes Peres,María Jiménez Pérez,,CMTC
+443,person_phonetic,natural_person,Carlos Ernandes Dias,Carlos Hernández Díaz,,CMTC
+444,person_phonetic,natural_person,Elena Kastiyo Ruis,Elena Castillo Ruiz,,CMTC
+445,person_phonetic,natural_person,Jose Sanches Gonsales,José Sánchez González,,CMTC
+446,person_phonetic,natural_person,Lucia Albares Gutierres,Lucía Álvarez Gutiérrez,,CMTC
+447,person_phonetic,natural_person,Andres Martines Lopes,Andrés Martínez López,,CMTC
+448,person_phonetic,natural_person,Sofia Fernandes Rodriges,Sofía Fernández Rodríguez,,CMTC
+449,person_phonetic,natural_person,Jurgen Mueller,Jürgen Müller,,CMTC
+450,person_phonetic,natural_person,Barbel Schroeder,Bärbel Schröder,,CMTC
+451,legal_form_conflict,legal_entity,Construcciones Ibericas S.A.,Construcciones Ibéricas S.L.,IberConst,CMTC
+452,legal_form_conflict,legal_entity,Tecnologias Avanzadas del Sur S.A.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+453,legal_form_conflict,legal_entity,Logistica Mediterranea S.L.,Logística Mediterránea S.A.,LogiMed,CMTC
+454,legal_form_conflict,legal_entity,Industria de Diseno Textil S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+455,legal_form_conflict,legal_entity,Energias Renovables Ibericas S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+456,legal_form_conflict,legal_entity,Muller Maschinenbau AG,Müller Maschinenbau GmbH,MullerTech,CMTC
+457,legal_form_conflict,legal_entity,Weiss Elektronik AG,Weiß Elektronik GmbH,WeissElek,CMTC
+458,legal_form_conflict,legal_entity,Schroder Logistik AG,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+459,legal_form_conflict,legal_entity,Nederlandse Betalingen N.V.,Nederlandse Betalingen B.V.,NedPay,CMTC
+460,legal_form_conflict,legal_entity,ING Bank B.V.,ING Bank N.V.,ING,CMTC
+461,legal_form_conflict,legal_entity,Boulangerie Lumiere S.A.S.,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+462,legal_form_conflict,legal_entity,Aeronautique Francaise S.A.R.L.,Aéronautique Française S.A.S.,AeroFr,CMTC
+463,legal_form_conflict,legal_entity,Automobili Veloci S.r.l.,Automobili Veloci S.p.A.,Veloci,CMTC
+464,legal_form_conflict,legal_entity,Caffetteria Milano S.p.A.,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+465,legal_form_conflict,legal_entity,Orlen Energia S.A.,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+466,legal_form_conflict,legal_entity,Comercio Atlantico S.A.,Comércio Atlântico Lda.,Atlantico,CMTC
+467,legal_form_conflict,legal_entity,Cooperativa Agricola del Norte S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+468,legal_form_conflict,legal_entity,Nordic Systems Ltd,Nordic Systems Oy,NordSys,CMTC
+469,legal_form_conflict,legal_entity,Construcciones Ibericas S.A.,Construcciones Ibéricas S.L.,IberConst,CMTC
+470,legal_form_conflict,legal_entity,Tecnologias Avanzadas del Sur S.A.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+471,legal_form_conflict,legal_entity,Logistica Mediterranea S.L.,Logística Mediterránea S.A.,LogiMed,CMTC
+472,legal_form_conflict,legal_entity,Industria de Diseno Textil S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+473,legal_form_conflict,legal_entity,Energias Renovables Ibericas S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+474,legal_form_conflict,legal_entity,Muller Maschinenbau AG,Müller Maschinenbau GmbH,MullerTech,CMTC
+475,legal_form_conflict,legal_entity,Weiss Elektronik AG,Weiß Elektronik GmbH,WeissElek,CMTC
+476,legal_form_conflict,legal_entity,Schroder Logistik AG,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+477,legal_form_conflict,legal_entity,Nederlandse Betalingen N.V.,Nederlandse Betalingen B.V.,NedPay,CMTC
+478,legal_form_conflict,legal_entity,ING Bank B.V.,ING Bank N.V.,ING,CMTC
+479,legal_form_conflict,legal_entity,Boulangerie Lumiere S.A.S.,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+480,legal_form_conflict,legal_entity,Aeronautique Francaise S.A.R.L.,Aéronautique Française S.A.S.,AeroFr,CMTC
+481,legal_form_conflict,legal_entity,Automobili Veloci S.r.l.,Automobili Veloci S.p.A.,Veloci,CMTC
+482,legal_form_conflict,legal_entity,Caffetteria Milano S.p.A.,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+483,legal_form_conflict,legal_entity,Orlen Energia S.A.,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+484,legal_form_conflict,legal_entity,Comercio Atlantico S.A.,Comércio Atlântico Lda.,Atlantico,CMTC
+485,legal_form_conflict,legal_entity,Cooperativa Agricola del Norte S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+486,legal_form_conflict,legal_entity,Nordic Systems Ltd,Nordic Systems Oy,NordSys,CMTC
+487,legal_form_conflict,legal_entity,Construcciones Ibericas S.A.,Construcciones Ibéricas S.L.,IberConst,CMTC
+488,legal_form_conflict,legal_entity,Tecnologias Avanzadas del Sur S.A.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+489,legal_form_conflict,legal_entity,Logistica Mediterranea S.L.,Logística Mediterránea S.A.,LogiMed,CMTC
+490,legal_form_conflict,legal_entity,Industria de Diseno Textil S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+491,legal_form_conflict,legal_entity,Energias Renovables Ibericas S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+492,legal_form_conflict,legal_entity,Muller Maschinenbau AG,Müller Maschinenbau GmbH,MullerTech,CMTC
+493,legal_form_conflict,legal_entity,Weiss Elektronik AG,Weiß Elektronik GmbH,WeissElek,CMTC
+494,legal_form_conflict,legal_entity,Schroder Logistik AG,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+495,legal_form_conflict,legal_entity,Nederlandse Betalingen N.V.,Nederlandse Betalingen B.V.,NedPay,CMTC
+496,legal_form_conflict,legal_entity,ING Bank B.V.,ING Bank N.V.,ING,CMTC
+497,legal_form_conflict,legal_entity,Boulangerie Lumiere S.A.S.,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+498,legal_form_conflict,legal_entity,Aeronautique Francaise S.A.R.L.,Aéronautique Française S.A.S.,AeroFr,CMTC
+499,legal_form_conflict,legal_entity,Automobili Veloci S.r.l.,Automobili Veloci S.p.A.,Veloci,CMTC
+500,legal_form_conflict,legal_entity,Caffetteria Milano S.p.A.,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+501,legal_form_conflict,legal_entity,Orlen Energia S.A.,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+502,legal_form_conflict,legal_entity,Comercio Atlantico S.A.,Comércio Atlântico Lda.,Atlantico,CMTC
+503,legal_form_conflict,legal_entity,Cooperativa Agricola del Norte S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+504,legal_form_conflict,legal_entity,Nordic Systems Ltd,Nordic Systems Oy,NordSys,CMTC
+505,legal_form_conflict,legal_entity,Construcciones Ibericas S.A.,Construcciones Ibéricas S.L.,IberConst,CMTC
+506,legal_form_conflict,legal_entity,Tecnologias Avanzadas del Sur S.A.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+507,legal_form_conflict,legal_entity,Logistica Mediterranea S.L.,Logística Mediterránea S.A.,LogiMed,CMTC
+508,legal_form_conflict,legal_entity,Industria de Diseno Textil S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+509,legal_form_conflict,legal_entity,Energias Renovables Ibericas S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+510,legal_form_conflict,legal_entity,Muller Maschinenbau AG,Müller Maschinenbau GmbH,MullerTech,CMTC
+511,legal_form_conflict,legal_entity,Weiss Elektronik AG,Weiß Elektronik GmbH,WeissElek,CMTC
+512,legal_form_conflict,legal_entity,Schroder Logistik AG,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+513,legal_form_conflict,legal_entity,Nederlandse Betalingen N.V.,Nederlandse Betalingen B.V.,NedPay,CMTC
+514,legal_form_conflict,legal_entity,ING Bank B.V.,ING Bank N.V.,ING,CMTC
+515,legal_form_conflict,legal_entity,Boulangerie Lumiere S.A.S.,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+516,legal_form_conflict,legal_entity,Aeronautique Francaise S.A.R.L.,Aéronautique Française S.A.S.,AeroFr,CMTC
+517,legal_form_conflict,legal_entity,Automobili Veloci S.r.l.,Automobili Veloci S.p.A.,Veloci,CMTC
+518,legal_form_conflict,legal_entity,Caffetteria Milano S.p.A.,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+519,legal_form_conflict,legal_entity,Orlen Energia S.A.,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+520,legal_form_conflict,legal_entity,Comercio Atlantico S.A.,Comércio Atlântico Lda.,Atlantico,CMTC
+521,legal_form_conflict,legal_entity,Cooperativa Agricola del Norte S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+522,legal_form_conflict,legal_entity,Nordic Systems Ltd,Nordic Systems Oy,NordSys,CMTC
+523,legal_form_conflict,legal_entity,Construcciones Ibericas S.A.,Construcciones Ibéricas S.L.,IberConst,CMTC
+524,legal_form_conflict,legal_entity,Tecnologias Avanzadas del Sur S.A.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+525,legal_form_conflict,legal_entity,Logistica Mediterranea S.L.,Logística Mediterránea S.A.,LogiMed,CMTC
+526,legal_typo,legal_entity,Constrcuciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,CMTC
+527,legal_typo,legal_entity,Tecnoeogias Avanzadas del Sur SL,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+528,legal_typo,legal_entity,Logsitica Mediterranea SA,Logística Mediterránea S.A.,LogiMed,CMTC
+529,legal_typo,legal_entity,Induetria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+530,legal_typo,legal_entity,Enegrias Renovables Ibericas SA,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+531,legal_typo,legal_entity,Muleer Maschinenbau GmbH,Müller Maschinenbau GmbH,MullerTech,CMTC
+532,legal_typo,legal_entity,Wiess Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,CMTC
+533,legal_typo,legal_entity,Schreder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+534,legal_typo,legal_entity,Nedelrandse Betalingen BV,Nederlandse Betalingen B.V.,NedPay,CMTC
+535,legal_typo,legal_entity,ING Bank NV,ING Bank N.V.,ING,CMTC
+536,legal_typo,legal_entity,Boulnagerie Lumiere SARL,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+537,legal_typo,legal_entity,Aeronaetique Francaise SAS,Aéronautique Française S.A.S.,AeroFr,CMTC
+538,legal_typo,legal_entity,Autoombili Veloci SPA,Automobili Veloci S.p.A.,Veloci,CMTC
+539,legal_typo,legal_entity,Caffeeteria Milano SRL,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+540,legal_typo,legal_entity,Olren Energia Spzoo,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+541,legal_typo,legal_entity,Comeecio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,CMTC
+542,legal_typo,legal_entity,Coopreativa Agricola del Norte Coop,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+543,legal_typo,legal_entity,Noreic Systems Oy,Nordic Systems Oy,NordSys,CMTC
+544,legal_typo,legal_entity,Constrcuciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,CMTC
+545,legal_typo,legal_entity,Tecnoeogias Avanzadas del Sur SL,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+546,legal_typo,legal_entity,Logsitica Mediterranea SA,Logística Mediterránea S.A.,LogiMed,CMTC
+547,legal_typo,legal_entity,Induetria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+548,legal_typo,legal_entity,Enegrias Renovables Ibericas SA,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+549,legal_typo,legal_entity,Muleer Maschinenbau GmbH,Müller Maschinenbau GmbH,MullerTech,CMTC
+550,legal_typo,legal_entity,Wiess Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,CMTC
+551,legal_typo,legal_entity,Schreder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+552,legal_typo,legal_entity,Nedelrandse Betalingen BV,Nederlandse Betalingen B.V.,NedPay,CMTC
+553,legal_typo,legal_entity,ING Bank NV,ING Bank N.V.,ING,CMTC
+554,legal_typo,legal_entity,Boulnagerie Lumiere SARL,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+555,legal_typo,legal_entity,Aeronaetique Francaise SAS,Aéronautique Française S.A.S.,AeroFr,CMTC
+556,legal_typo,legal_entity,Autoombili Veloci SPA,Automobili Veloci S.p.A.,Veloci,CMTC
+557,legal_typo,legal_entity,Caffeeteria Milano SRL,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+558,legal_typo,legal_entity,Olren Energia Spzoo,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+559,legal_typo,legal_entity,Comeecio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,CMTC
+560,legal_typo,legal_entity,Coopreativa Agricola del Norte Coop,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+561,legal_typo,legal_entity,Noreic Systems Oy,Nordic Systems Oy,NordSys,CMTC
+562,legal_typo,legal_entity,Constrcuciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,CMTC
+563,legal_typo,legal_entity,Tecnoeogias Avanzadas del Sur SL,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+564,legal_typo,legal_entity,Logsitica Mediterranea SA,Logística Mediterránea S.A.,LogiMed,CMTC
+565,legal_typo,legal_entity,Induetria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+566,legal_typo,legal_entity,Enegrias Renovables Ibericas SA,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+567,legal_typo,legal_entity,Muleer Maschinenbau GmbH,Müller Maschinenbau GmbH,MullerTech,CMTC
+568,legal_typo,legal_entity,Wiess Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,CMTC
+569,legal_typo,legal_entity,Schreder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+570,legal_typo,legal_entity,Nedelrandse Betalingen BV,Nederlandse Betalingen B.V.,NedPay,CMTC
+571,legal_typo,legal_entity,ING Bank NV,ING Bank N.V.,ING,CMTC
+572,legal_typo,legal_entity,Boulnagerie Lumiere SARL,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+573,legal_typo,legal_entity,Aeronaetique Francaise SAS,Aéronautique Française S.A.S.,AeroFr,CMTC
+574,legal_typo,legal_entity,Autoombili Veloci SPA,Automobili Veloci S.p.A.,Veloci,CMTC
+575,legal_typo,legal_entity,Caffeeteria Milano SRL,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+576,legal_typo,legal_entity,Olren Energia Spzoo,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+577,legal_typo,legal_entity,Comeecio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,CMTC
+578,legal_typo,legal_entity,Coopreativa Agricola del Norte Coop,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+579,legal_typo,legal_entity,Noreic Systems Oy,Nordic Systems Oy,NordSys,CMTC
+580,legal_typo,legal_entity,Constrcuciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,CMTC
+581,legal_typo,legal_entity,Tecnoeogias Avanzadas del Sur SL,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+582,legal_typo,legal_entity,Logsitica Mediterranea SA,Logística Mediterránea S.A.,LogiMed,CMTC
+583,legal_typo,legal_entity,Induetria de Diseno Textil SA,Industria de Diseño Textil S.A.,Inditex|Zara,CMTC
+584,legal_typo,legal_entity,Enegrias Renovables Ibericas SA,Energías Renovables Ibéricas S.A.U.,IberSol,CMTC
+585,legal_typo,legal_entity,Muleer Maschinenbau GmbH,Müller Maschinenbau GmbH,MullerTech,CMTC
+586,legal_typo,legal_entity,Wiess Elektronik GmbH,Weiß Elektronik GmbH,WeissElek,CMTC
+587,legal_typo,legal_entity,Schreder Logistik GmbH,Schröder Logistik GmbH & Co. KG,SchroderLog,CMTC
+588,legal_typo,legal_entity,Nedelrandse Betalingen BV,Nederlandse Betalingen B.V.,NedPay,CMTC
+589,legal_typo,legal_entity,ING Bank NV,ING Bank N.V.,ING,CMTC
+590,legal_typo,legal_entity,Boulnagerie Lumiere SARL,Boulangerie Lumière S.A.R.L.,Lumiere,CMTC
+591,legal_typo,legal_entity,Aeronaetique Francaise SAS,Aéronautique Française S.A.S.,AeroFr,CMTC
+592,legal_typo,legal_entity,Autoombili Veloci SPA,Automobili Veloci S.p.A.,Veloci,CMTC
+593,legal_typo,legal_entity,Caffeeteria Milano SRL,Caffetteria Milano S.r.l.,CaffeMil,CMTC
+594,legal_typo,legal_entity,Olren Energia Spzoo,Orlen Energia Sp. z o.o.,OrlenEn,CMTC
+595,legal_typo,legal_entity,Comeecio Atlantico Lda,Comércio Atlântico Lda.,Atlantico,CMTC
+596,legal_typo,legal_entity,Coopreativa Agricola del Norte Coop,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,CMTC
+597,legal_typo,legal_entity,Noreic Systems Oy,Nordic Systems Oy,NordSys,CMTC
+598,legal_typo,legal_entity,Constrcuciones Ibericas SL,Construcciones Ibéricas S.L.,IberConst,CMTC
+599,legal_typo,legal_entity,Tecnoeogias Avanzadas del Sur SL,Tecnologías Avanzadas del Sur S.L.U.,TecSur,CMTC
+600,legal_typo,legal_entity,Logsitica Mediterranea SA,Logística Mediterránea S.A.,LogiMed,CMTC
+601,fraud_diff_firstname,natural_person,Inés García Martínez,José García Martínez,,NMTC
+602,fraud_diff_firstname,natural_person,Óscar Sánchez Pérez,María Sánchez Pérez,,NMTC
+603,fraud_diff_firstname,natural_person,Rubén Fernández Ibáñez,Lucía Fernández Ibáñez,,NMTC
+604,fraud_diff_firstname,natural_person,Adrián Núñez Gutiérrez,Ángel Núñez Gutiérrez,,NMTC
+605,fraud_diff_firstname,natural_person,Núria Ibáñez García,Sofía Ibáñez García,,NMTC
+606,fraud_diff_firstname,natural_person,Begoña Hernández Rodríguez,Andrés Hernández Rodríguez,,NMTC
+607,fraud_diff_firstname,natural_person,Íñigo Castaño Peña,Raúl Castaño Peña,,NMTC
+608,fraud_diff_firstname,natural_person,Carlos Ruiz Hernández,Mónica Ruiz Hernández,,NMTC
+609,fraud_diff_firstname,natural_person,Elena Martínez Díaz,Álvaro Martínez Díaz,,NMTC
+610,fraud_diff_firstname,natural_person,Javier Rodríguez Sánchez,Inés Rodríguez Sánchez,,NMTC
+611,fraud_diff_firstname,natural_person,Paula Gómez Gómez,Óscar Gómez Gómez,,NMTC
+612,fraud_diff_firstname,natural_person,Martín Muñoz Jiménez,Rubén Muñoz Jiménez,,NMTC
+613,fraud_diff_firstname,natural_person,Carmen Vázquez Castaño,Adrián Vázquez Castaño,,NMTC
+614,fraud_diff_firstname,natural_person,Diego Gutiérrez López,Núria Gutiérrez López,,NMTC
+615,fraud_diff_firstname,natural_person,Laura Díaz Fernández,Begoña Díaz Fernández,,NMTC
+616,fraud_diff_firstname,natural_person,José López Muñoz,Íñigo López Muñoz,,NMTC
+617,fraud_diff_firstname,natural_person,María González Álvarez,Carlos González Álvarez,,NMTC
+618,fraud_diff_firstname,natural_person,Lucía Pérez Ruiz,Elena Pérez Ruiz,,NMTC
+619,fraud_diff_firstname,natural_person,Ángel Peña González,Javier Peña González,,NMTC
+620,fraud_diff_firstname,natural_person,Sofía Jiménez Núñez,Paula Jiménez Núñez,,NMTC
+621,fraud_diff_firstname,natural_person,Andrés Álvarez Vázquez,Martín Álvarez Vázquez,,NMTC
+622,fraud_diff_firstname,natural_person,Raúl Ordoñez Ordoñez,Carmen Ordoñez Ordoñez,,NMTC
+623,fraud_diff_firstname,natural_person,Mónica García Martínez,Diego García Martínez,,NMTC
+624,fraud_diff_firstname,natural_person,Álvaro Sánchez Pérez,Laura Sánchez Pérez,,NMTC
+625,fraud_diff_firstname,natural_person,Inés Fernández Ibáñez,José Fernández Ibáñez,,NMTC
+626,fraud_diff_firstname,natural_person,Óscar Núñez Gutiérrez,María Núñez Gutiérrez,,NMTC
+627,fraud_diff_firstname,natural_person,Rubén Ibáñez García,Lucía Ibáñez García,,NMTC
+628,fraud_diff_firstname,natural_person,Adrián Hernández Rodríguez,Ángel Hernández Rodríguez,,NMTC
+629,fraud_diff_firstname,natural_person,Núria Castaño Peña,Sofía Castaño Peña,,NMTC
+630,fraud_diff_firstname,natural_person,Begoña Ruiz Hernández,Andrés Ruiz Hernández,,NMTC
+631,fraud_diff_firstname,natural_person,Íñigo Martínez Díaz,Raúl Martínez Díaz,,NMTC
+632,fraud_diff_firstname,natural_person,Carlos Rodríguez Sánchez,Mónica Rodríguez Sánchez,,NMTC
+633,fraud_diff_firstname,natural_person,Elena Gómez Gómez,Álvaro Gómez Gómez,,NMTC
+634,fraud_diff_firstname,natural_person,Javier Muñoz Jiménez,Inés Muñoz Jiménez,,NMTC
+635,fraud_diff_firstname,natural_person,Paula Vázquez Castaño,Óscar Vázquez Castaño,,NMTC
+636,fraud_diff_firstname,natural_person,Martín Gutiérrez López,Rubén Gutiérrez López,,NMTC
+637,fraud_diff_firstname,natural_person,Carmen Díaz Fernández,Adrián Díaz Fernández,,NMTC
+638,fraud_diff_firstname,natural_person,Diego López Muñoz,Núria López Muñoz,,NMTC
+639,fraud_diff_firstname,natural_person,Laura González Álvarez,Begoña González Álvarez,,NMTC
+640,fraud_diff_firstname,natural_person,José Pérez Ruiz,Íñigo Pérez Ruiz,,NMTC
+641,fraud_diff_firstname,natural_person,María Peña González,Carlos Peña González,,NMTC
+642,fraud_diff_firstname,natural_person,Lucía Jiménez Núñez,Elena Jiménez Núñez,,NMTC
+643,fraud_diff_firstname,natural_person,Ángel Álvarez Vázquez,Javier Álvarez Vázquez,,NMTC
+644,fraud_diff_firstname,natural_person,Sofía Ordoñez Ordoñez,Paula Ordoñez Ordoñez,,NMTC
+645,fraud_diff_firstname,natural_person,Andrés García Martínez,Martín García Martínez,,NMTC
+646,fraud_diff_firstname,natural_person,Raúl Sánchez Pérez,Carmen Sánchez Pérez,,NMTC
+647,fraud_diff_firstname,natural_person,Mónica Fernández Ibáñez,Diego Fernández Ibáñez,,NMTC
+648,fraud_diff_firstname,natural_person,Álvaro Núñez Gutiérrez,Laura Núñez Gutiérrez,,NMTC
+649,fraud_diff_firstname,natural_person,Inés Ibáñez García,José Ibáñez García,,NMTC
+650,fraud_diff_firstname,natural_person,Óscar Hernández Rodríguez,María Hernández Rodríguez,,NMTC
+651,fraud_diff_firstname,natural_person,Rubén Castaño Peña,Lucía Castaño Peña,,NMTC
+652,fraud_diff_firstname,natural_person,Adrián Ruiz Hernández,Ángel Ruiz Hernández,,NMTC
+653,fraud_diff_firstname,natural_person,Núria Martínez Díaz,Sofía Martínez Díaz,,NMTC
+654,fraud_diff_firstname,natural_person,Begoña Rodríguez Sánchez,Andrés Rodríguez Sánchez,,NMTC
+655,fraud_diff_firstname,natural_person,Íñigo Gómez Gómez,Raúl Gómez Gómez,,NMTC
+656,fraud_diff_firstname,natural_person,Carlos Muñoz Jiménez,Mónica Muñoz Jiménez,,NMTC
+657,fraud_diff_firstname,natural_person,Elena Vázquez Castaño,Álvaro Vázquez Castaño,,NMTC
+658,fraud_diff_firstname,natural_person,Javier Gutiérrez López,Inés Gutiérrez López,,NMTC
+659,fraud_diff_firstname,natural_person,Paula Díaz Fernández,Óscar Díaz Fernández,,NMTC
+660,fraud_diff_firstname,natural_person,Martín López Muñoz,Rubén López Muñoz,,NMTC
+661,fraud_diff_firstname,natural_person,Carmen González Álvarez,Adrián González Álvarez,,NMTC
+662,fraud_diff_firstname,natural_person,Diego Pérez Ruiz,Núria Pérez Ruiz,,NMTC
+663,fraud_diff_firstname,natural_person,Laura Peña González,Begoña Peña González,,NMTC
+664,fraud_diff_firstname,natural_person,José Jiménez Núñez,Íñigo Jiménez Núñez,,NMTC
+665,fraud_diff_firstname,natural_person,María Álvarez Vázquez,Carlos Álvarez Vázquez,,NMTC
+666,fraud_diff_firstname,natural_person,Lucía Ordoñez Ordoñez,Elena Ordoñez Ordoñez,,NMTC
+667,fraud_diff_firstname,natural_person,Ángel García Martínez,Javier García Martínez,,NMTC
+668,fraud_diff_firstname,natural_person,Sofía Sánchez Pérez,Paula Sánchez Pérez,,NMTC
+669,fraud_diff_firstname,natural_person,Andrés Fernández Ibáñez,Martín Fernández Ibáñez,,NMTC
+670,fraud_diff_firstname,natural_person,Raúl Núñez Gutiérrez,Carmen Núñez Gutiérrez,,NMTC
+671,fraud_diff_firstname,natural_person,Mónica Ibáñez García,Diego Ibáñez García,,NMTC
+672,fraud_diff_firstname,natural_person,Álvaro Hernández Rodríguez,Laura Hernández Rodríguez,,NMTC
+673,fraud_diff_firstname,natural_person,Inés Castaño Peña,José Castaño Peña,,NMTC
+674,fraud_diff_firstname,natural_person,Óscar Ruiz Hernández,María Ruiz Hernández,,NMTC
+675,fraud_diff_firstname,natural_person,Rubén Martínez Díaz,Lucía Martínez Díaz,,NMTC
+676,fraud_diff_firstname,natural_person,Adrián Rodríguez Sánchez,Ángel Rodríguez Sánchez,,NMTC
+677,fraud_diff_firstname,natural_person,Núria Gómez Gómez,Sofía Gómez Gómez,,NMTC
+678,fraud_diff_firstname,natural_person,Begoña Muñoz Jiménez,Andrés Muñoz Jiménez,,NMTC
+679,fraud_diff_firstname,natural_person,Íñigo Vázquez Castaño,Raúl Vázquez Castaño,,NMTC
+680,fraud_diff_firstname,natural_person,Carlos Gutiérrez López,Mónica Gutiérrez López,,NMTC
+681,fraud_diff_firstname,natural_person,Elena Díaz Fernández,Álvaro Díaz Fernández,,NMTC
+682,fraud_diff_firstname,natural_person,Javier López Muñoz,Inés López Muñoz,,NMTC
+683,fraud_diff_firstname,natural_person,Paula González Álvarez,Óscar González Álvarez,,NMTC
+684,fraud_diff_firstname,natural_person,Martín Pérez Ruiz,Rubén Pérez Ruiz,,NMTC
+685,fraud_diff_firstname,natural_person,Carmen Peña González,Adrián Peña González,,NMTC
+686,fraud_diff_firstname,natural_person,Diego Jiménez Núñez,Núria Jiménez Núñez,,NMTC
+687,fraud_diff_firstname,natural_person,Laura Álvarez Vázquez,Begoña Álvarez Vázquez,,NMTC
+688,fraud_diff_firstname,natural_person,José Ordoñez Ordoñez,Íñigo Ordoñez Ordoñez,,NMTC
+689,fraud_diff_firstname,natural_person,María García Martínez,Carlos García Martínez,,NMTC
+690,fraud_diff_firstname,natural_person,Lucía Sánchez Pérez,Elena Sánchez Pérez,,NMTC
+691,fraud_diff_firstname,natural_person,Ángel Fernández Ibáñez,Javier Fernández Ibáñez,,NMTC
+692,fraud_diff_firstname,natural_person,Sofía Núñez Gutiérrez,Paula Núñez Gutiérrez,,NMTC
+693,fraud_diff_firstname,natural_person,Andrés Ibáñez García,Martín Ibáñez García,,NMTC
+694,fraud_diff_firstname,natural_person,Raúl Hernández Rodríguez,Carmen Hernández Rodríguez,,NMTC
+695,fraud_diff_firstname,natural_person,Mónica Castaño Peña,Diego Castaño Peña,,NMTC
+696,fraud_diff_firstname,natural_person,Álvaro Ruiz Hernández,Laura Ruiz Hernández,,NMTC
+697,fraud_diff_firstname,natural_person,Inés Martínez Díaz,José Martínez Díaz,,NMTC
+698,fraud_diff_firstname,natural_person,Óscar Rodríguez Sánchez,María Rodríguez Sánchez,,NMTC
+699,fraud_diff_firstname,natural_person,Rubén Gómez Gómez,Lucía Gómez Gómez,,NMTC
+700,fraud_diff_firstname,natural_person,Adrián Muñoz Jiménez,Ángel Muñoz Jiménez,,NMTC
+701,fraud_diff_firstname,natural_person,Núria Vázquez Castaño,Sofía Vázquez Castaño,,NMTC
+702,fraud_diff_firstname,natural_person,Begoña Gutiérrez López,Andrés Gutiérrez López,,NMTC
+703,fraud_diff_firstname,natural_person,Íñigo Díaz Fernández,Raúl Díaz Fernández,,NMTC
+704,fraud_diff_firstname,natural_person,Carlos López Muñoz,Mónica López Muñoz,,NMTC
+705,fraud_diff_firstname,natural_person,Elena González Álvarez,Álvaro González Álvarez,,NMTC
+706,fraud_diff_firstname,natural_person,Javier Pérez Ruiz,Inés Pérez Ruiz,,NMTC
+707,fraud_diff_firstname,natural_person,Paula Peña González,Óscar Peña González,,NMTC
+708,fraud_diff_firstname,natural_person,Martín Jiménez Núñez,Rubén Jiménez Núñez,,NMTC
+709,fraud_diff_firstname,natural_person,Carmen Álvarez Vázquez,Adrián Álvarez Vázquez,,NMTC
+710,fraud_diff_firstname,natural_person,Diego Ordoñez Ordoñez,Núria Ordoñez Ordoñez,,NMTC
+711,fraud_diff_firstname,natural_person,Laura García Martínez,Begoña García Martínez,,NMTC
+712,fraud_diff_firstname,natural_person,José Sánchez Pérez,Íñigo Sánchez Pérez,,NMTC
+713,fraud_diff_firstname,natural_person,María Fernández Ibáñez,Carlos Fernández Ibáñez,,NMTC
+714,fraud_diff_firstname,natural_person,Lucía Núñez Gutiérrez,Elena Núñez Gutiérrez,,NMTC
+715,fraud_diff_firstname,natural_person,Ángel Ibáñez García,Javier Ibáñez García,,NMTC
+716,fraud_diff_firstname,natural_person,Sofía Hernández Rodríguez,Paula Hernández Rodríguez,,NMTC
+717,fraud_diff_firstname,natural_person,Andrés Castaño Peña,Martín Castaño Peña,,NMTC
+718,fraud_diff_firstname,natural_person,Raúl Ruiz Hernández,Carmen Ruiz Hernández,,NMTC
+719,fraud_diff_firstname,natural_person,Mónica Martínez Díaz,Diego Martínez Díaz,,NMTC
+720,fraud_diff_firstname,natural_person,Álvaro Rodríguez Sánchez,Laura Rodríguez Sánchez,,NMTC
+721,unrelated_person,natural_person,Rubén Rodríguez Pérez,José García Sánchez,,NMTC
+722,unrelated_person,natural_person,Adrián Álvarez Díaz,María Martínez Peña,,NMTC
+723,unrelated_person,natural_person,Núria Rodríguez Muñoz,Lucía González Gutiérrez,,NMTC
+724,unrelated_person,natural_person,Begoña Álvarez Martínez,Ángel Fernández Martínez,,NMTC
+725,unrelated_person,natural_person,Íñigo Rodríguez Hernández,Sofía Gómez Núñez,,NMTC
+726,unrelated_person,natural_person,Carlos Álvarez Fernández,Andrés Peña Álvarez,,NMTC
+727,unrelated_person,natural_person,Elena Rodríguez Ordoñez,Raúl Ibáñez López,,NMTC
+728,unrelated_person,natural_person,Javier Álvarez Peña,Mónica Vázquez Gómez,,NMTC
+729,unrelated_person,natural_person,Paula Rodríguez López,Álvaro Álvarez Hernández,,NMTC
+730,unrelated_person,natural_person,Martín Álvarez Vázquez,Inés Castaño García,,NMTC
+731,unrelated_person,natural_person,Carmen Rodríguez Rodríguez,Óscar Díaz Pérez,,NMTC
+732,unrelated_person,natural_person,Diego Álvarez Castaño,Rubén García Vázquez,,NMTC
+733,unrelated_person,natural_person,Laura Rodríguez Núñez,Adrián Martínez Ruiz,,NMTC
+734,unrelated_person,natural_person,José Álvarez García,Núria González Fernández,,NMTC
+735,unrelated_person,natural_person,María Rodríguez Jiménez,Begoña Fernández Jiménez,,NMTC
+736,unrelated_person,natural_person,Lucía Álvarez González,Íñigo Gómez Díaz,,NMTC
+737,unrelated_person,natural_person,Ángel Rodríguez Gutiérrez,Carlos Peña Rodríguez,,NMTC
+738,unrelated_person,natural_person,Sofía Álvarez Gómez,Elena Ibáñez Ibáñez,,NMTC
+739,unrelated_person,natural_person,Andrés Rodríguez Ruiz,Javier Vázquez Ordoñez,,NMTC
+740,unrelated_person,natural_person,Raúl Álvarez Ibáñez,Paula Álvarez González,,NMTC
+741,unrelated_person,natural_person,Mónica Rodríguez Sánchez,Martín Castaño Muñoz,,NMTC
+742,unrelated_person,natural_person,Álvaro Álvarez Álvarez,Carmen Díaz Castaño,,NMTC
+743,unrelated_person,natural_person,Inés Rodríguez Pérez,Diego García Sánchez,,NMTC
+744,unrelated_person,natural_person,Óscar Álvarez Díaz,Laura Martínez Peña,,NMTC
+745,unrelated_person,natural_person,Rubén Rodríguez Muñoz,José González Gutiérrez,,NMTC
+746,unrelated_person,natural_person,Adrián Álvarez Martínez,María Fernández Martínez,,NMTC
+747,unrelated_person,natural_person,Núria Rodríguez Hernández,Lucía Gómez Núñez,,NMTC
+748,unrelated_person,natural_person,Begoña Álvarez Fernández,Ángel Peña Álvarez,,NMTC
+749,unrelated_person,natural_person,Íñigo Rodríguez Ordoñez,Sofía Ibáñez López,,NMTC
+750,unrelated_person,natural_person,Carlos Álvarez Peña,Andrés Vázquez Gómez,,NMTC
+751,unrelated_person,natural_person,Elena Rodríguez López,Raúl Álvarez Hernández,,NMTC
+752,unrelated_person,natural_person,Javier Álvarez Vázquez,Mónica Castaño García,,NMTC
+753,unrelated_person,natural_person,Paula Rodríguez Rodríguez,Álvaro Díaz Pérez,,NMTC
+754,unrelated_person,natural_person,Martín Álvarez Castaño,Inés García Vázquez,,NMTC
+755,unrelated_person,natural_person,Carmen Rodríguez Núñez,Óscar Martínez Ruiz,,NMTC
+756,unrelated_person,natural_person,Diego Álvarez García,Rubén González Fernández,,NMTC
+757,unrelated_person,natural_person,Laura Rodríguez Jiménez,Adrián Fernández Jiménez,,NMTC
+758,unrelated_person,natural_person,José Álvarez González,Núria Gómez Díaz,,NMTC
+759,unrelated_person,natural_person,María Rodríguez Gutiérrez,Begoña Peña Rodríguez,,NMTC
+760,unrelated_person,natural_person,Lucía Álvarez Gómez,Íñigo Ibáñez Ibáñez,,NMTC
+761,unrelated_person,natural_person,Ángel Rodríguez Ruiz,Carlos Vázquez Ordoñez,,NMTC
+762,unrelated_person,natural_person,Sofía Álvarez Ibáñez,Elena Álvarez González,,NMTC
+763,unrelated_person,natural_person,Andrés Rodríguez Sánchez,Javier Castaño Muñoz,,NMTC
+764,unrelated_person,natural_person,Raúl Álvarez Álvarez,Paula Díaz Castaño,,NMTC
+765,unrelated_person,natural_person,Mónica Rodríguez Pérez,Martín García Sánchez,,NMTC
+766,unrelated_person,natural_person,Álvaro Álvarez Díaz,Carmen Martínez Peña,,NMTC
+767,unrelated_person,natural_person,Inés Rodríguez Muñoz,Diego González Gutiérrez,,NMTC
+768,unrelated_person,natural_person,Óscar Álvarez Martínez,Laura Fernández Martínez,,NMTC
+769,unrelated_person,natural_person,Rubén Rodríguez Hernández,José Gómez Núñez,,NMTC
+770,unrelated_person,natural_person,Adrián Álvarez Fernández,María Peña Álvarez,,NMTC
+771,unrelated_person,natural_person,Núria Rodríguez Ordoñez,Lucía Ibáñez López,,NMTC
+772,unrelated_person,natural_person,Begoña Álvarez Peña,Ángel Vázquez Gómez,,NMTC
+773,unrelated_person,natural_person,Íñigo Rodríguez López,Sofía Álvarez Hernández,,NMTC
+774,unrelated_person,natural_person,Carlos Álvarez Vázquez,Andrés Castaño García,,NMTC
+775,unrelated_person,natural_person,Elena Rodríguez Rodríguez,Raúl Díaz Pérez,,NMTC
+776,unrelated_person,natural_person,Javier Álvarez Castaño,Mónica García Vázquez,,NMTC
+777,unrelated_person,natural_person,Paula Rodríguez Núñez,Álvaro Martínez Ruiz,,NMTC
+778,unrelated_person,natural_person,Martín Álvarez García,Inés González Fernández,,NMTC
+779,unrelated_person,natural_person,Carmen Rodríguez Jiménez,Óscar Fernández Jiménez,,NMTC
+780,unrelated_person,natural_person,Diego Álvarez González,Rubén Gómez Díaz,,NMTC
+781,unrelated_person,natural_person,Laura Rodríguez Gutiérrez,Adrián Peña Rodríguez,,NMTC
+782,unrelated_person,natural_person,José Álvarez Gómez,Núria Ibáñez Ibáñez,,NMTC
+783,unrelated_person,natural_person,María Rodríguez Ruiz,Begoña Vázquez Ordoñez,,NMTC
+784,unrelated_person,natural_person,Lucía Álvarez Ibáñez,Íñigo Álvarez González,,NMTC
+785,unrelated_person,natural_person,Ángel Rodríguez Sánchez,Carlos Castaño Muñoz,,NMTC
+786,unrelated_person,natural_person,Sofía Álvarez Álvarez,Elena Díaz Castaño,,NMTC
+787,unrelated_person,natural_person,Andrés Rodríguez Pérez,Javier García Sánchez,,NMTC
+788,unrelated_person,natural_person,Raúl Álvarez Díaz,Paula Martínez Peña,,NMTC
+789,unrelated_person,natural_person,Mónica Rodríguez Muñoz,Martín González Gutiérrez,,NMTC
+790,unrelated_person,natural_person,Álvaro Álvarez Martínez,Carmen Fernández Martínez,,NMTC
+791,unrelated_person,natural_person,Inés Rodríguez Hernández,Diego Gómez Núñez,,NMTC
+792,unrelated_person,natural_person,Óscar Álvarez Fernández,Laura Peña Álvarez,,NMTC
+793,unrelated_person,natural_person,Rubén Rodríguez Ordoñez,José Ibáñez López,,NMTC
+794,unrelated_person,natural_person,Adrián Álvarez Peña,María Vázquez Gómez,,NMTC
+795,unrelated_person,natural_person,Núria Rodríguez López,Lucía Álvarez Hernández,,NMTC
+796,unrelated_person,natural_person,Begoña Álvarez Vázquez,Ángel Castaño García,,NMTC
+797,unrelated_person,natural_person,Íñigo Rodríguez Rodríguez,Sofía Díaz Pérez,,NMTC
+798,unrelated_person,natural_person,Carlos Álvarez Castaño,Andrés García Vázquez,,NMTC
+799,unrelated_person,natural_person,Elena Rodríguez Núñez,Raúl Martínez Ruiz,,NMTC
+800,unrelated_person,natural_person,Javier Álvarez García,Mónica González Fernández,,NMTC
+801,unrelated_person,natural_person,Paula Rodríguez Jiménez,Álvaro Fernández Jiménez,,NMTC
+802,unrelated_person,natural_person,Martín Álvarez González,Inés Gómez Díaz,,NMTC
+803,unrelated_person,natural_person,Carmen Rodríguez Gutiérrez,Óscar Peña Rodríguez,,NMTC
+804,unrelated_person,natural_person,Diego Álvarez Gómez,Rubén Ibáñez Ibáñez,,NMTC
+805,unrelated_person,natural_person,Laura Rodríguez Ruiz,Adrián Vázquez Ordoñez,,NMTC
+806,unrelated_person,natural_person,José Álvarez Ibáñez,Núria Álvarez González,,NMTC
+807,unrelated_person,natural_person,María Rodríguez Sánchez,Begoña Castaño Muñoz,,NMTC
+808,unrelated_person,natural_person,Lucía Álvarez Álvarez,Íñigo Díaz Castaño,,NMTC
+809,unrelated_person,natural_person,Ángel Rodríguez Pérez,Carlos García Sánchez,,NMTC
+810,unrelated_person,natural_person,Sofía Álvarez Díaz,Elena Martínez Peña,,NMTC
+811,unrelated_person,natural_person,Andrés Rodríguez Muñoz,Javier González Gutiérrez,,NMTC
+812,unrelated_person,natural_person,Raúl Álvarez Martínez,Paula Fernández Martínez,,NMTC
+813,unrelated_person,natural_person,Mónica Rodríguez Hernández,Martín Gómez Núñez,,NMTC
+814,unrelated_person,natural_person,Álvaro Álvarez Fernández,Carmen Peña Álvarez,,NMTC
+815,unrelated_person,natural_person,Inés Rodríguez Ordoñez,Diego Ibáñez López,,NMTC
+816,unrelated_person,natural_person,Óscar Álvarez Peña,Laura Vázquez Gómez,,NMTC
+817,unrelated_person,natural_person,Rubén Rodríguez López,José Álvarez Hernández,,NMTC
+818,unrelated_person,natural_person,Adrián Álvarez Vázquez,María Castaño García,,NMTC
+819,unrelated_person,natural_person,Núria Rodríguez Rodríguez,Lucía Díaz Pérez,,NMTC
+820,unrelated_person,natural_person,Begoña Álvarez Castaño,Ángel García Vázquez,,NMTC
+821,fraud_company_spoof,legal_entity,Construcciones Crypto Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+822,fraud_company_spoof,legal_entity,Tecnologías Holdings Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+823,fraud_company_spoof,legal_entity,Logística Ventures Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+824,fraud_company_spoof,legal_entity,Industria Investments Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+825,fraud_company_spoof,legal_entity,Energías Consulting Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+826,fraud_company_spoof,legal_entity,Müller Trading Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+827,fraud_company_spoof,legal_entity,Weiß Payments Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+828,fraud_company_spoof,legal_entity,Schröder Digital Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+829,fraud_company_spoof,legal_entity,Nederlandse Crypto Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+830,fraud_company_spoof,legal_entity,ING Holdings Global S.L.,ING Bank N.V.,ING,NMTC
+831,fraud_company_spoof,legal_entity,Boulangerie Ventures Global S.L.,Boulangerie Lumière S.A.R.L.,Lumiere,NMTC
+832,fraud_company_spoof,legal_entity,Aéronautique Investments Global S.L.,Aéronautique Française S.A.S.,AeroFr,NMTC
+833,fraud_company_spoof,legal_entity,Automobili Consulting Global S.L.,Automobili Veloci S.p.A.,Veloci,NMTC
+834,fraud_company_spoof,legal_entity,Caffetteria Trading Global S.L.,Caffetteria Milano S.r.l.,CaffeMil,NMTC
+835,fraud_company_spoof,legal_entity,Orlen Payments Global S.L.,Orlen Energia Sp. z o.o.,OrlenEn,NMTC
+836,fraud_company_spoof,legal_entity,Comércio Digital Global S.L.,Comércio Atlântico Lda.,Atlantico,NMTC
+837,fraud_company_spoof,legal_entity,Cooperativa Crypto Global S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,NMTC
+838,fraud_company_spoof,legal_entity,Nordic Holdings Global S.L.,Nordic Systems Oy,NordSys,NMTC
+839,fraud_company_spoof,legal_entity,Construcciones Ventures Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+840,fraud_company_spoof,legal_entity,Tecnologías Investments Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+841,fraud_company_spoof,legal_entity,Logística Consulting Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+842,fraud_company_spoof,legal_entity,Industria Trading Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+843,fraud_company_spoof,legal_entity,Energías Payments Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+844,fraud_company_spoof,legal_entity,Müller Digital Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+845,fraud_company_spoof,legal_entity,Weiß Crypto Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+846,fraud_company_spoof,legal_entity,Schröder Holdings Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+847,fraud_company_spoof,legal_entity,Nederlandse Ventures Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+848,fraud_company_spoof,legal_entity,ING Investments Global S.L.,ING Bank N.V.,ING,NMTC
+849,fraud_company_spoof,legal_entity,Boulangerie Consulting Global S.L.,Boulangerie Lumière S.A.R.L.,Lumiere,NMTC
+850,fraud_company_spoof,legal_entity,Aéronautique Trading Global S.L.,Aéronautique Française S.A.S.,AeroFr,NMTC
+851,fraud_company_spoof,legal_entity,Automobili Payments Global S.L.,Automobili Veloci S.p.A.,Veloci,NMTC
+852,fraud_company_spoof,legal_entity,Caffetteria Digital Global S.L.,Caffetteria Milano S.r.l.,CaffeMil,NMTC
+853,fraud_company_spoof,legal_entity,Orlen Crypto Global S.L.,Orlen Energia Sp. z o.o.,OrlenEn,NMTC
+854,fraud_company_spoof,legal_entity,Comércio Holdings Global S.L.,Comércio Atlântico Lda.,Atlantico,NMTC
+855,fraud_company_spoof,legal_entity,Cooperativa Ventures Global S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,NMTC
+856,fraud_company_spoof,legal_entity,Nordic Investments Global S.L.,Nordic Systems Oy,NordSys,NMTC
+857,fraud_company_spoof,legal_entity,Construcciones Consulting Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+858,fraud_company_spoof,legal_entity,Tecnologías Trading Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+859,fraud_company_spoof,legal_entity,Logística Payments Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+860,fraud_company_spoof,legal_entity,Industria Digital Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+861,fraud_company_spoof,legal_entity,Energías Crypto Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+862,fraud_company_spoof,legal_entity,Müller Holdings Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+863,fraud_company_spoof,legal_entity,Weiß Ventures Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+864,fraud_company_spoof,legal_entity,Schröder Investments Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+865,fraud_company_spoof,legal_entity,Nederlandse Consulting Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+866,fraud_company_spoof,legal_entity,ING Trading Global S.L.,ING Bank N.V.,ING,NMTC
+867,fraud_company_spoof,legal_entity,Boulangerie Payments Global S.L.,Boulangerie Lumière S.A.R.L.,Lumiere,NMTC
+868,fraud_company_spoof,legal_entity,Aéronautique Digital Global S.L.,Aéronautique Française S.A.S.,AeroFr,NMTC
+869,fraud_company_spoof,legal_entity,Automobili Crypto Global S.L.,Automobili Veloci S.p.A.,Veloci,NMTC
+870,fraud_company_spoof,legal_entity,Caffetteria Holdings Global S.L.,Caffetteria Milano S.r.l.,CaffeMil,NMTC
+871,fraud_company_spoof,legal_entity,Orlen Ventures Global S.L.,Orlen Energia Sp. z o.o.,OrlenEn,NMTC
+872,fraud_company_spoof,legal_entity,Comércio Investments Global S.L.,Comércio Atlântico Lda.,Atlantico,NMTC
+873,fraud_company_spoof,legal_entity,Cooperativa Consulting Global S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,NMTC
+874,fraud_company_spoof,legal_entity,Nordic Trading Global S.L.,Nordic Systems Oy,NordSys,NMTC
+875,fraud_company_spoof,legal_entity,Construcciones Payments Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+876,fraud_company_spoof,legal_entity,Tecnologías Digital Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+877,fraud_company_spoof,legal_entity,Logística Crypto Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+878,fraud_company_spoof,legal_entity,Industria Holdings Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+879,fraud_company_spoof,legal_entity,Energías Ventures Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+880,fraud_company_spoof,legal_entity,Müller Investments Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+881,fraud_company_spoof,legal_entity,Weiß Consulting Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+882,fraud_company_spoof,legal_entity,Schröder Trading Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+883,fraud_company_spoof,legal_entity,Nederlandse Payments Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+884,fraud_company_spoof,legal_entity,ING Digital Global S.L.,ING Bank N.V.,ING,NMTC
+885,fraud_company_spoof,legal_entity,Boulangerie Crypto Global S.L.,Boulangerie Lumière S.A.R.L.,Lumiere,NMTC
+886,fraud_company_spoof,legal_entity,Aéronautique Holdings Global S.L.,Aéronautique Française S.A.S.,AeroFr,NMTC
+887,fraud_company_spoof,legal_entity,Automobili Ventures Global S.L.,Automobili Veloci S.p.A.,Veloci,NMTC
+888,fraud_company_spoof,legal_entity,Caffetteria Investments Global S.L.,Caffetteria Milano S.r.l.,CaffeMil,NMTC
+889,fraud_company_spoof,legal_entity,Orlen Consulting Global S.L.,Orlen Energia Sp. z o.o.,OrlenEn,NMTC
+890,fraud_company_spoof,legal_entity,Comércio Trading Global S.L.,Comércio Atlântico Lda.,Atlantico,NMTC
+891,fraud_company_spoof,legal_entity,Cooperativa Payments Global S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,NMTC
+892,fraud_company_spoof,legal_entity,Nordic Digital Global S.L.,Nordic Systems Oy,NordSys,NMTC
+893,fraud_company_spoof,legal_entity,Construcciones Crypto Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+894,fraud_company_spoof,legal_entity,Tecnologías Holdings Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+895,fraud_company_spoof,legal_entity,Logística Ventures Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+896,fraud_company_spoof,legal_entity,Industria Investments Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+897,fraud_company_spoof,legal_entity,Energías Consulting Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+898,fraud_company_spoof,legal_entity,Müller Trading Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+899,fraud_company_spoof,legal_entity,Weiß Payments Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+900,fraud_company_spoof,legal_entity,Schröder Digital Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+901,fraud_company_spoof,legal_entity,Nederlandse Crypto Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+902,fraud_company_spoof,legal_entity,ING Holdings Global S.L.,ING Bank N.V.,ING,NMTC
+903,fraud_company_spoof,legal_entity,Boulangerie Ventures Global S.L.,Boulangerie Lumière S.A.R.L.,Lumiere,NMTC
+904,fraud_company_spoof,legal_entity,Aéronautique Investments Global S.L.,Aéronautique Française S.A.S.,AeroFr,NMTC
+905,fraud_company_spoof,legal_entity,Automobili Consulting Global S.L.,Automobili Veloci S.p.A.,Veloci,NMTC
+906,fraud_company_spoof,legal_entity,Caffetteria Trading Global S.L.,Caffetteria Milano S.r.l.,CaffeMil,NMTC
+907,fraud_company_spoof,legal_entity,Orlen Payments Global S.L.,Orlen Energia Sp. z o.o.,OrlenEn,NMTC
+908,fraud_company_spoof,legal_entity,Comércio Digital Global S.L.,Comércio Atlântico Lda.,Atlantico,NMTC
+909,fraud_company_spoof,legal_entity,Cooperativa Crypto Global S.L.,Cooperativa Agrícola del Norte S.Coop.,AgroNorte,NMTC
+910,fraud_company_spoof,legal_entity,Nordic Holdings Global S.L.,Nordic Systems Oy,NordSys,NMTC
+911,fraud_company_spoof,legal_entity,Construcciones Ventures Global S.L.,Construcciones Ibéricas S.L.,IberConst,NMTC
+912,fraud_company_spoof,legal_entity,Tecnologías Investments Global S.L.,Tecnologías Avanzadas del Sur S.L.U.,TecSur,NMTC
+913,fraud_company_spoof,legal_entity,Logística Consulting Global S.L.,Logística Mediterránea S.A.,LogiMed,NMTC
+914,fraud_company_spoof,legal_entity,Industria Trading Global S.L.,Industria de Diseño Textil S.A.,Inditex|Zara,NMTC
+915,fraud_company_spoof,legal_entity,Energías Payments Global S.L.,Energías Renovables Ibéricas S.A.U.,IberSol,NMTC
+916,fraud_company_spoof,legal_entity,Müller Digital Global S.L.,Müller Maschinenbau GmbH,MullerTech,NMTC
+917,fraud_company_spoof,legal_entity,Weiß Crypto Global S.L.,Weiß Elektronik GmbH,WeissElek,NMTC
+918,fraud_company_spoof,legal_entity,Schröder Holdings Global S.L.,Schröder Logistik GmbH & Co. KG,SchroderLog,NMTC
+919,fraud_company_spoof,legal_entity,Nederlandse Ventures Global S.L.,Nederlandse Betalingen B.V.,NedPay,NMTC
+920,fraud_company_spoof,legal_entity,ING Investments Global S.L.,ING Bank N.V.,ING,NMTC
+921,unrelated_company,legal_entity,Construcciones Ibéricas S.L.,Müller Maschinenbau GmbH,,NMTC
+922,unrelated_company,legal_entity,Tecnologías Avanzadas del Sur S.L.U.,Weiß Elektronik GmbH,,NMTC
+923,unrelated_company,legal_entity,Logística Mediterránea S.A.,Schröder Logistik GmbH & Co. KG,,NMTC
+924,unrelated_company,legal_entity,Industria de Diseño Textil S.A.,Nederlandse Betalingen B.V.,,NMTC
+925,unrelated_company,legal_entity,Energías Renovables Ibéricas S.A.U.,ING Bank N.V.,,NMTC
+926,unrelated_company,legal_entity,Müller Maschinenbau GmbH,Boulangerie Lumière S.A.R.L.,,NMTC
+927,unrelated_company,legal_entity,Weiß Elektronik GmbH,Aéronautique Française S.A.S.,,NMTC
+928,unrelated_company,legal_entity,Schröder Logistik GmbH & Co. KG,Automobili Veloci S.p.A.,,NMTC
+929,unrelated_company,legal_entity,Nederlandse Betalingen B.V.,Caffetteria Milano S.r.l.,,NMTC
+930,unrelated_company,legal_entity,ING Bank N.V.,Orlen Energia Sp. z o.o.,,NMTC
+931,unrelated_company,legal_entity,Boulangerie Lumière S.A.R.L.,Comércio Atlântico Lda.,,NMTC
+932,unrelated_company,legal_entity,Aéronautique Française S.A.S.,Cooperativa Agrícola del Norte S.Coop.,,NMTC
+933,unrelated_company,legal_entity,Automobili Veloci S.p.A.,Nordic Systems Oy,,NMTC
+934,unrelated_company,legal_entity,Caffetteria Milano S.r.l.,Construcciones Ibéricas S.L.,,NMTC
+935,unrelated_company,legal_entity,Orlen Energia Sp. z o.o.,Tecnologías Avanzadas del Sur S.L.U.,,NMTC
+936,unrelated_company,legal_entity,Comércio Atlântico Lda.,Logística Mediterránea S.A.,,NMTC
+937,unrelated_company,legal_entity,Cooperativa Agrícola del Norte S.Coop.,Industria de Diseño Textil S.A.,,NMTC
+938,unrelated_company,legal_entity,Nordic Systems Oy,Energías Renovables Ibéricas S.A.U.,,NMTC
+939,unrelated_company,legal_entity,Construcciones Ibéricas S.L.,Müller Maschinenbau GmbH,,NMTC
+940,unrelated_company,legal_entity,Tecnologías Avanzadas del Sur S.L.U.,Weiß Elektronik GmbH,,NMTC
+941,unrelated_company,legal_entity,Logística Mediterránea S.A.,Schröder Logistik GmbH & Co. KG,,NMTC
+942,unrelated_company,legal_entity,Industria de Diseño Textil S.A.,Nederlandse Betalingen B.V.,,NMTC
+943,unrelated_company,legal_entity,Energías Renovables Ibéricas S.A.U.,ING Bank N.V.,,NMTC
+944,unrelated_company,legal_entity,Müller Maschinenbau GmbH,Boulangerie Lumière S.A.R.L.,,NMTC
+945,unrelated_company,legal_entity,Weiß Elektronik GmbH,Aéronautique Française S.A.S.,,NMTC
+946,unrelated_company,legal_entity,Schröder Logistik GmbH & Co. KG,Automobili Veloci S.p.A.,,NMTC
+947,unrelated_company,legal_entity,Nederlandse Betalingen B.V.,Caffetteria Milano S.r.l.,,NMTC
+948,unrelated_company,legal_entity,ING Bank N.V.,Orlen Energia Sp. z o.o.,,NMTC
+949,unrelated_company,legal_entity,Boulangerie Lumière S.A.R.L.,Comércio Atlântico Lda.,,NMTC
+950,unrelated_company,legal_entity,Aéronautique Française S.A.S.,Cooperativa Agrícola del Norte S.Coop.,,NMTC
+951,unrelated_company,legal_entity,Automobili Veloci S.p.A.,Nordic Systems Oy,,NMTC
+952,unrelated_company,legal_entity,Caffetteria Milano S.r.l.,Construcciones Ibéricas S.L.,,NMTC
+953,unrelated_company,legal_entity,Orlen Energia Sp. z o.o.,Tecnologías Avanzadas del Sur S.L.U.,,NMTC
+954,unrelated_company,legal_entity,Comércio Atlântico Lda.,Logística Mediterránea S.A.,,NMTC
+955,unrelated_company,legal_entity,Cooperativa Agrícola del Norte S.Coop.,Industria de Diseño Textil S.A.,,NMTC
+956,unrelated_company,legal_entity,Nordic Systems Oy,Energías Renovables Ibéricas S.A.U.,,NMTC
+957,unrelated_company,legal_entity,Construcciones Ibéricas S.L.,Müller Maschinenbau GmbH,,NMTC
+958,unrelated_company,legal_entity,Tecnologías Avanzadas del Sur S.L.U.,Weiß Elektronik GmbH,,NMTC
+959,unrelated_company,legal_entity,Logística Mediterránea S.A.,Schröder Logistik GmbH & Co. KG,,NMTC
+960,unrelated_company,legal_entity,Industria de Diseño Textil S.A.,Nederlandse Betalingen B.V.,,NMTC
+961,unrelated_company,legal_entity,Energías Renovables Ibéricas S.A.U.,ING Bank N.V.,,NMTC
+962,unrelated_company,legal_entity,Müller Maschinenbau GmbH,Boulangerie Lumière S.A.R.L.,,NMTC
+963,unrelated_company,legal_entity,Weiß Elektronik GmbH,Aéronautique Française S.A.S.,,NMTC
+964,unrelated_company,legal_entity,Schröder Logistik GmbH & Co. KG,Automobili Veloci S.p.A.,,NMTC
+965,unrelated_company,legal_entity,Nederlandse Betalingen B.V.,Caffetteria Milano S.r.l.,,NMTC
+966,unrelated_company,legal_entity,ING Bank N.V.,Orlen Energia Sp. z o.o.,,NMTC
+967,unrelated_company,legal_entity,Boulangerie Lumière S.A.R.L.,Comércio Atlântico Lda.,,NMTC
+968,unrelated_company,legal_entity,Aéronautique Française S.A.S.,Cooperativa Agrícola del Norte S.Coop.,,NMTC
+969,unrelated_company,legal_entity,Automobili Veloci S.p.A.,Nordic Systems Oy,,NMTC
+970,unrelated_company,legal_entity,Caffetteria Milano S.r.l.,Construcciones Ibéricas S.L.,,NMTC
+971,fraud_initial_only,natural_person,J.,José García,,NMTC
+972,fraud_initial_only,natural_person,M.,María López,,NMTC
+973,fraud_initial_only,natural_person,L.,Lucía Martínez,,NMTC
+974,fraud_initial_only,natural_person,Á.,Ángel Sánchez,,NMTC
+975,fraud_initial_only,natural_person,S.,Sofía González,,NMTC
+976,fraud_initial_only,natural_person,A.,Andrés Rodríguez,,NMTC
+977,fraud_initial_only,natural_person,R.,Raúl Fernández,,NMTC
+978,fraud_initial_only,natural_person,M.,Mónica Pérez,,NMTC
+979,fraud_initial_only,natural_person,Á.,Álvaro Gómez,,NMTC
+980,fraud_initial_only,natural_person,I.,Inés Núñez,,NMTC
+981,fraud_initial_only,natural_person,Ó.,Óscar Peña,,NMTC
+982,fraud_initial_only,natural_person,R.,Rubén Muñoz,,NMTC
+983,fraud_initial_only,natural_person,A.,Adrián Ibáñez,,NMTC
+984,fraud_initial_only,natural_person,N.,Núria Jiménez,,NMTC
+985,fraud_initial_only,natural_person,B.,Begoña Vázquez,,NMTC
+986,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+987,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+988,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+989,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+990,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+991,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+992,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+993,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+994,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+995,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+996,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+997,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+998,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+999,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC
+1000,non_latin_script,natural_person,Νίκος Παπαδόπουλος,Γιώργος Κώστας,,NMTC

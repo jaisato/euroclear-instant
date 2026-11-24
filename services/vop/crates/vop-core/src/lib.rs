@@ -1,11 +1,16 @@
 //! Core domain for EPC Verification of Payee (VoP): outcome codes,
-//! European UTF-8 Latin normalisation and legal-entity handling.
+//! European UTF-8 Latin normalisation, legal-entity handling and similarity matching.
 
 pub mod legal;
+pub mod matcher;
 pub mod normalize;
+pub mod rules;
+pub mod similarity;
 
 pub use legal::LegalForm;
+pub use matcher::{AccountHolderRecord, MatchResult, match_payee};
 pub use normalize::{NormalizedName, fold_latin, normalize_name};
+pub use rules::{MatchingRules, RulesError};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
