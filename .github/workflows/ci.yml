@@ -53,6 +53,7 @@ jobs:
             rust:
               - *shared
               - 'services/vop/**'
+              - 'tests/vop-dataset/**'
             web:
               - *shared
               - 'services/console/**'

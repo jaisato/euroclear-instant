@@ -27,7 +27,7 @@ TTY_FLAGS=()
 exec docker run --rm "${TTY_FLAGS[@]}" \
   -u "${UID_GID}" \
   -e HOME=/tmp -e CARGO_HOME=/cargo -e RUSTUP_HOME=/cargo/rustup -e CARGO_TERM_COLOR=always \
-  -v "${VOLUME}:/cargo" -v "${VOP_DIR}:/src" -w /src \
+  -v "${VOLUME}:/cargo" -v "${ROOT}:/repo" -w /repo/services/vop \
   "${RUST_IMAGE}" bash -c '
     set -e
     export PATH=/cargo/bin:$PATH

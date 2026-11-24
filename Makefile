@@ -56,14 +56,18 @@ secrets: ## Scan git history for leaked secrets (gitleaks)
 vuln: ## Go vulnerability scan (govulncheck)
 	cd $(PAYMENTS) && go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
-.PHONY: test test-go test-rust test-web
+.PHONY: test test-go test-rust test-web vop-bench
 test: test-go test-rust test-web ## Run all tests
 
 test-go: ## Go tests with the race detector
 	cd $(PAYMENTS) && go test -race ./...
 
-test-rust: ## Rust tests
+test-rust: ## Rust tests (includes 1,000-pair VoP dataset eval)
 	$(CARGO) test --workspace
+
+vop-bench: ## Run VoP 1,000-pair accuracy eval and criterion micro-benchmarks
+	$(CARGO) test -p vop-core --test dataset_eval -- --nocapture
+	$(CARGO) bench -p vop-core --bench vop_bench -- --quick
 
 test-web: ## Vitest suite
 	cd $(CONSOLE) && npm test
