@@ -39,6 +39,13 @@ http_ok "payments-api /livez"   "http://localhost:${PAYMENTS_API_PORT:-28080}/li
 http_ok "payments-api /v1/info" "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/info" '"service":"payments-api"'
 http_ok "vop-service /livez"    "http://localhost:${VOP_PORT:-28081}/livez" '"status":"ok"'
 http_ok "vop-service /v1/info"  "http://localhost:${VOP_PORT:-28081}/v1/info" '"MTCH"'
+if vop_body="$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
+  -d '{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez"}' \
+  "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/vop")" && [[ "${vop_body}" == *'"outcome":"MTCH"'* ]]; then
+  pass "payments-api POST /v1/vop -> vop-service MTCH"
+else
+  fail "payments-api POST /v1/vop failed (${vop_body:-unreachable})"
+fi
 http_ok "console /api/livez"    "http://localhost:${CONSOLE_PORT:-23000}/api/livez" '"service":"console"'
 headers="$(curl -fsSI --max-time 5 "http://localhost:${CONSOLE_PORT:-23000}/" || true)"
 if grep -qi '^content-security-policy:' <<< "${headers}"; then

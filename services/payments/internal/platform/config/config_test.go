@@ -23,6 +23,7 @@ func TestLoadDefaults(t *testing.T) {
 		ServiceName:     "payments-api",
 		Environment:     config.DefaultEnvironment,
 		HTTPAddr:        config.DefaultHTTPAddr,
+		VOPTimeout:      config.DefaultVOPTimeout,
 		ShutdownTimeout: config.DefaultShutdownTimeout,
 		LogLevel:        slog.LevelInfo,
 	}
@@ -36,6 +37,8 @@ func TestLoadOverrides(t *testing.T) {
 		"APP_ENV":          "production",
 		"HTTP_ADDR":        " 127.0.0.1:9000 ",
 		"DATABASE_URL":     " postgres://ledger:pw@db:5432/ledger ",
+		"VOP_SERVICE_URL":  " http://vop-service:8081 ",
+		"VOP_TIMEOUT":      "450ms",
 		"SHUTDOWN_TIMEOUT": "3s",
 		"LOG_LEVEL":        "debug",
 	}))
@@ -43,8 +46,11 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" {
-		t.Fatalf("unexpected env/addr/db: %+v", cfg)
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.VOPServiceURL != "http://vop-service:8081" {
+		t.Fatalf("unexpected env/addr/db/vop: %+v", cfg)
+	}
+	if cfg.VOPTimeout != 450*time.Millisecond {
+		t.Fatalf("vop timeout = %v", cfg.VOPTimeout)
 	}
 	if cfg.ShutdownTimeout != 3*time.Second {
 		t.Fatalf("shutdown timeout = %v", cfg.ShutdownTimeout)
@@ -63,6 +69,9 @@ func TestLoadErrors(t *testing.T) {
 		"missing service":           {service: " ", wantErr: "service name is required"},
 		"unparseable timeout":       {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "soon"}, wantErr: "invalid SHUTDOWN_TIMEOUT"},
 		"non-positive timeout":      {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, wantErr: "invalid SHUTDOWN_TIMEOUT"},
+		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
+		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
+		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},
 		"negative timeout rejected": {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "-1s"}, wantErr: "positive duration"},
 	}

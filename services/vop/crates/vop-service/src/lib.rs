@@ -1,28 +1,53 @@
 //! HTTP service exposing EPC Verification of Payee (VoP) checks.
 //!
-//! The router is built by [`app`] and served by [`serve`]; `main.rs` only
-//! wires process concerns (tracing, signals) so this crate is fully testable.
+//! The router is built by [`app`] / [`app_with_options`] and served by
+//! [`serve`]; `main.rs` only wires process concerns (tracing, signals) so this
+//! crate is fully testable.
 
+pub mod circuit_breaker;
 pub mod config;
+pub mod directory;
 
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use crate::{
+    circuit_breaker::{CircuitBreakerConfig, CircuitError, CircuitState, PspCircuitRegistry},
+    directory::{
+        DirectoryError, PayeeDirectory, SimulatedDirectory, normalize_and_validate_bic,
+        normalize_and_validate_iban, psp_routing_key,
+    },
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    time::Duration,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 use tower_http::timeout::TimeoutLayer;
+use vop_core::{MatchOutcome, MatchingRules, PartyType, RulesError, match_payee};
 
 /// Name reported in logs, traces and `/v1/info`.
 pub const SERVICE_NAME: &str = "vop-service";
-/// Upper bound for any single request (VoP checks target < 5 ms p99).
+/// Upper bound for any single HTTP request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum accepted JSON payload size for VoP verification requests.
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
+/// Maximum Unicode character length accepted for `party_name` (ISO 20022 Max140Text).
+const MAX_PARTY_NAME_CHARS: usize = 140;
+/// Maximum UTF-8 byte length accepted for `party_name` (140 * 4 bytes).
+const MAX_PARTY_NAME_BYTES: usize = 560;
 
 /// Body returned by the health endpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,24 +65,136 @@ pub struct Info {
     pub version: String,
     /// Deployment environment.
     pub environment: String,
+    /// Active matching rules version.
+    pub rules_version: String,
     /// VoP outcome codes supported by this engine.
     pub outcomes: Vec<String>,
+}
+
+/// Request body accepted by `POST /v1/vop/verify` (EPC VoP v1.1 style).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyRequest {
+    /// Beneficiary IBAN (whitespace and case are normalised).
+    pub iban: String,
+    /// Payee name supplied by the payer.
+    pub party_name: String,
+    /// Natural person or legal entity (defaults to `natural_person`).
+    #[serde(default = "default_party_type")]
+    pub party_type: PartyType,
+    /// Optional responding PSP BIC (ISO 9362 8 or 11 characters).
+    #[serde(default)]
+    pub bic: Option<String>,
+}
+
+const fn default_party_type() -> PartyType {
+    PartyType::NaturalPerson
+}
+
+/// Response body returned by `POST /v1/vop/verify`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifyResponse {
+    /// EPC VoP outcome code (`MTCH`, `CMTC`, `NMTC`, `NOAP`).
+    pub outcome: MatchOutcome,
+    /// Actual account holder name; populated **only** when `outcome == CMTC`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
+    /// Machine-readable reason code (e.g. `MATCH`, `ACCOUNT_CLOSED`, `CIRCUIT_OPEN`).
+    pub reason_code: String,
+    /// `true` for `CMTC`, `NMTC` and `NOAP`: payer must acknowledge warning before paying.
+    pub requires_acknowledgement: bool,
+    /// `true` when the service degraded to `NOAP` because the responding PSP
+    /// timed out, failed, or its circuit breaker was open.
+    pub degraded: bool,
+    /// Current state of the responding PSP's circuit breaker after this request.
+    pub circuit_state: CircuitState,
+    /// Similarity score in `0.0..=1.0`; omitted when no matching was performed (`NOAP`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// End-to-end verification latency in microseconds.
+    pub latency_us: u64,
+    /// Version of the matching rules applied.
+    pub rules_version: String,
+}
+
+/// RFC 9457 Problem Details payload returned on `4xx` input errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// Problem type URI.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Short human-readable summary.
+    pub title: String,
+    /// HTTP status code.
+    pub status: u16,
+    /// Stable machine-readable error code.
+    pub code: String,
+    /// Human-readable error detail.
+    pub detail: String,
+}
+
+/// Error returned when loading custom matching rules from disk.
+#[derive(Debug, thiserror::Error)]
+pub enum LoadRulesError {
+    /// Failed to read the TOML file from disk.
+    #[error("read rules file: {0}")]
+    Io(#[from] io::Error),
+    /// Rules file failed parsing or invariant validation.
+    #[error("invalid rules: {0}")]
+    Rules(#[from] RulesError),
+}
+
+/// Loads [`MatchingRules`] from `path` if provided, or returns the embedded
+/// default rules otherwise.
+pub fn load_rules(path: Option<&Path>) -> Result<MatchingRules, LoadRulesError> {
+    match path {
+        None => Ok(MatchingRules::embedded_default()),
+        Some(p) => {
+            let content = std::fs::read_to_string(p)?;
+            Ok(MatchingRules::from_toml(&content)?)
+        }
+    }
 }
 
 #[derive(Clone)]
 struct AppState {
     environment: String,
+    rules: Arc<MatchingRules>,
+    directory: Arc<dyn PayeeDirectory>,
+    circuits: PspCircuitRegistry,
 }
 
-/// Builds the HTTP router with a per-request timeout.
+/// Builds the HTTP router with default embedded rules, simulated European PSP
+/// directory and default circuit breaker configuration.
 pub fn app(environment: impl Into<String>) -> Router {
+    app_with_options(
+        environment,
+        MatchingRules::embedded_default(),
+        Arc::new(SimulatedDirectory::default()),
+        CircuitBreakerConfig::default(),
+    )
+}
+
+/// Builds the HTTP router with explicit matching rules, payee directory and
+/// circuit breaker settings (used by both `main.rs` and integration tests).
+pub fn app_with_options(
+    environment: impl Into<String>,
+    rules: MatchingRules,
+    directory: Arc<dyn PayeeDirectory>,
+    cb_cfg: CircuitBreakerConfig,
+) -> Router {
     with_timeout(
         Router::new()
             .route("/livez", get(health))
             .route("/readyz", get(health))
             .route("/v1/info", get(info))
+            .route("/v1/vop/verify", post(verify))
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .with_state(AppState {
                 environment: environment.into(),
+                rules: Arc::new(rules),
+                directory,
+                circuits: PspCircuitRegistry::new(cb_cfg),
             }),
         REQUEST_TIMEOUT,
     )
@@ -82,11 +219,247 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         service: SERVICE_NAME.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         environment: state.environment,
-        outcomes: vop_core::MatchOutcome::ALL
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
+        rules_version: state.rules.version.clone(),
+        outcomes: MatchOutcome::ALL.iter().map(ToString::to_string).collect(),
     })
+}
+
+async fn verify(
+    State(state): State<AppState>,
+    payload: Result<Json<VerifyRequest>, JsonRejection>,
+) -> Response {
+    let started = Instant::now();
+    let Json(req) = match payload {
+        Ok(json) => json,
+        Err(rejection) => return json_rejection_problem(rejection),
+    };
+
+    let canonical_iban = match normalize_and_validate_iban(&req.iban) {
+        Ok(iban) => iban,
+        Err(err) => {
+            return problem_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_iban",
+                err.to_string(),
+            );
+        }
+    };
+
+    let party_name = req.party_name.trim();
+    let char_count = party_name.chars().count();
+    if char_count == 0
+        || char_count > MAX_PARTY_NAME_CHARS
+        || party_name.len() > MAX_PARTY_NAME_BYTES
+    {
+        return problem_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_party_name",
+            format!("party_name must be 1..={MAX_PARTY_NAME_CHARS} characters"),
+        );
+    }
+
+    let canonical_bic = match req.bic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => match normalize_and_validate_bic(raw) {
+            Ok(bic) => {
+                if bic[4..6] != canonical_iban[0..2] {
+                    return problem_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "bic_iban_country_mismatch",
+                        "BIC country code must match IBAN country code".into(),
+                    );
+                }
+                Some(bic)
+            }
+            Err(err) => {
+                return problem_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_bic",
+                    err.to_string(),
+                );
+            }
+        },
+    };
+
+    let psp_key = psp_routing_key(&canonical_iban, canonical_bic.as_deref());
+    let breaker = state.circuits.for_psp(&psp_key);
+
+    let lookup_res = breaker
+        .call(
+            state
+                .directory
+                .lookup(&canonical_iban, canonical_bic.as_deref()),
+            DirectoryError::trips_circuit,
+        )
+        .await;
+
+    let circuit_state = breaker.state();
+    let rules_version = state.rules.version.clone();
+
+    let body = match lookup_res {
+        Ok(entry) if req.party_type != entry.holder.party_type => VerifyResponse {
+            // Never disclose holder name or similarity score across party-type mismatches.
+            outcome: MatchOutcome::NoMatch,
+            suggested_name: None,
+            reason_code: "NO_MATCH".into(),
+            requires_acknowledgement: MatchOutcome::NoMatch.requires_payer_acknowledgement(),
+            degraded: false,
+            circuit_state,
+            score: None,
+            latency_us: elapsed_us(started),
+            rules_version,
+        },
+        Ok(entry) => {
+            let result = match_payee(party_name, &entry.holder, &state.rules);
+            let (reason_code, exposed_score) = match result.outcome {
+                MatchOutcome::Match => ("MATCH", Some(result.score)),
+                MatchOutcome::CloseMatch => ("CLOSE_MATCH", Some(result.score)),
+                // Withhold continuous score on NMTC to prevent hill-climbing enumeration.
+                MatchOutcome::NoMatch => ("NO_MATCH", None),
+                MatchOutcome::NotPossible => ("NOT_POSSIBLE", None),
+            };
+            VerifyResponse {
+                outcome: result.outcome,
+                suggested_name: result.suggested_name,
+                reason_code: reason_code.into(),
+                requires_acknowledgement: result.outcome.requires_payer_acknowledgement(),
+                degraded: false,
+                circuit_state,
+                score: exposed_score,
+                latency_us: elapsed_us(started),
+                rules_version,
+            }
+        }
+        Err(CircuitError::Inner(DirectoryError::AccountNotFound)) => noap_response(
+            "ACCOUNT_NOT_FOUND",
+            false,
+            circuit_state,
+            elapsed_us(started),
+            rules_version,
+        ),
+        Err(CircuitError::Inner(DirectoryError::AccountClosed)) => noap_response(
+            "ACCOUNT_CLOSED",
+            false,
+            circuit_state,
+            elapsed_us(started),
+            rules_version,
+        ),
+        Err(CircuitError::Inner(DirectoryError::PspUnavailable(_))) => {
+            tracing::warn!(psp = %psp_key, state = ?circuit_state, "responding PSP unavailable; degrading VoP to NOAP");
+            noap_response(
+                "PSP_UNAVAILABLE",
+                true,
+                circuit_state,
+                elapsed_us(started),
+                rules_version,
+            )
+        }
+        Err(CircuitError::Timeout) => {
+            tracing::warn!(psp = %psp_key, state = ?circuit_state, "responding PSP timed out; degrading VoP to NOAP");
+            noap_response(
+                "PSP_TIMEOUT",
+                true,
+                circuit_state,
+                elapsed_us(started),
+                rules_version,
+            )
+        }
+        Err(CircuitError::Open) => {
+            tracing::warn!(psp = %psp_key, "circuit breaker open; short-circuiting VoP to NOAP");
+            noap_response(
+                "CIRCUIT_OPEN",
+                true,
+                circuit_state,
+                elapsed_us(started),
+                rules_version,
+            )
+        }
+    };
+
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(body),
+    )
+        .into_response()
+}
+
+fn noap_response(
+    reason_code: &str,
+    degraded: bool,
+    circuit_state: CircuitState,
+    latency_us: u64,
+    rules_version: String,
+) -> VerifyResponse {
+    VerifyResponse {
+        outcome: MatchOutcome::NotPossible,
+        suggested_name: None,
+        reason_code: reason_code.into(),
+        requires_acknowledgement: MatchOutcome::NotPossible.requires_payer_acknowledgement(),
+        degraded,
+        circuit_state,
+        score: None,
+        latency_us,
+        rules_version,
+    }
+}
+
+fn elapsed_us(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+fn json_rejection_problem(rejection: JsonRejection) -> Response {
+    match rejection {
+        JsonRejection::JsonSyntaxError(_) => problem_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_json",
+            "malformed JSON request body".into(),
+        ),
+        JsonRejection::JsonDataError(_) => problem_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_payload",
+            "missing required field, unknown field, or invalid field value".into(),
+        ),
+        JsonRejection::MissingJsonContentType(_) => problem_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type must be application/json".into(),
+        ),
+        JsonRejection::BytesRejection(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            problem_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                format!("request body exceeds {MAX_BODY_BYTES} byte limit"),
+            )
+        }
+        _ => problem_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_json",
+            "invalid JSON request body".into(),
+        ),
+    }
+}
+
+fn problem_response(status: StatusCode, code: &str, detail: String) -> Response {
+    let body = Problem {
+        kind: format!("https://euroclear-instant.jasato.com/problems/{code}"),
+        title: status.canonical_reason().unwrap_or("Error").into(),
+        status: status.as_u16(),
+        code: code.into(),
+        detail,
+    };
+    (
+        status,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/problem+json"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        Json(body),
+    )
+        .into_response()
 }
 
 /// Serves `router` on `listener` until `shutdown` resolves, then drains
@@ -174,6 +547,7 @@ pub fn healthcheck_addr(listen_addr: SocketAddr) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::directory::{FAULT_SLOW_BIC, FAULT_UNAVAILABLE_BIC, FAULT_UNAVAILABLE_IBAN};
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -184,6 +558,34 @@ mod tests {
             .await
             .expect("response");
         let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    async fn post_verify<T: serde::de::DeserializeOwned>(
+        router: &Router,
+        payload: &str,
+    ) -> (StatusCode, T) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/v1/vop/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_owned()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
         let bytes = response
             .into_body()
             .collect()
@@ -233,7 +635,298 @@ mod tests {
         assert_eq!(body.service, SERVICE_NAME);
         assert_eq!(body.environment, "test");
         assert_eq!(body.version, env!("CARGO_PKG_VERSION"));
+        assert!(!body.rules_version.is_empty());
         assert_eq!(body.outcomes, vec!["MTCH", "CMTC", "NMTC", "NOAP"]);
+    }
+
+    #[tokio::test]
+    async fn verify_returns_mtch_cmtc_nmtc_and_domain_noap() {
+        let router = app("test");
+
+        // Exact match (with diacritics folded & spaced IBAN).
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"es79 2100 0813 6101 2345 6789","party_name":"Maria Garcia Lopez"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::Match);
+        assert_eq!(res.reason_code, "MATCH");
+        assert!(!res.requires_acknowledgement);
+        assert!(!res.degraded);
+        assert_eq!(res.suggested_name, None);
+        assert!(res.score.expect("score") >= 0.95);
+
+        // Close match (omitted second surname) returns actual holder name.
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES7921000813610123456789","party_name":"Maria Garcia","party_type":"natural_person"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::CloseMatch);
+        assert_eq!(res.reason_code, "CLOSE_MATCH");
+        assert!(res.requires_acknowledgement);
+        assert_eq!(res.suggested_name.as_deref(), Some("María García López"));
+
+        // Trading name matches legal entity.
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES9121000418450200051332","party_name":"Inditex","party_type":"legal_entity"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::Match);
+
+        // No match never leaks holder name or similarity score.
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES7921000813610123456789","party_name":"Pedro Sanchez Ruiz"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::NoMatch);
+        assert_eq!(res.reason_code, "NO_MATCH");
+        assert!(res.requires_acknowledgement);
+        assert_eq!(res.suggested_name, None);
+        assert_eq!(res.score, None);
+
+        // Party-type mismatches return NMTC without disclosing holder name or score.
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES7921000813610123456789","party_name":"Maria Garcia","party_type":"legal_entity"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::NoMatch);
+        assert_eq!(res.suggested_name, None);
+        assert_eq!(res.score, None);
+
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES9121000418450200051332","party_name":"Inditex","party_type":"natural_person"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::NoMatch);
+        assert_eq!(res.suggested_name, None);
+        assert_eq!(res.score, None);
+
+        // Closed account returns non-degraded NOAP (does not trip breaker).
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES6621000418401234567891","party_name":"Carlos Ruiz Moreno"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::NotPossible);
+        assert_eq!(res.reason_code, "ACCOUNT_CLOSED");
+        assert!(!res.degraded);
+        assert_eq!(res.circuit_state, CircuitState::Closed);
+        assert_eq!(res.score, None);
+
+        // Unknown IBAN returns non-degraded NOAP.
+        let (status, res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"PT50000201231234567890154","party_name":"Unknown Payee"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.outcome, MatchOutcome::NotPossible);
+        assert_eq!(res.reason_code, "ACCOUNT_NOT_FOUND");
+        assert!(!res.degraded);
+    }
+
+    #[tokio::test]
+    async fn verify_degrades_to_noap_on_psp_outage_timeout_and_open_circuit() {
+        let router = app_with_options(
+            "test",
+            MatchingRules::embedded_default(),
+            Arc::new(SimulatedDirectory::seeded(Duration::from_millis(120))),
+            CircuitBreakerConfig {
+                failure_threshold: 2,
+                open_cooldown: Duration::from_secs(30),
+                half_open_max_probes: 1,
+                call_timeout: Duration::from_millis(30),
+            },
+        );
+
+        let down_payload = format!(
+            r#"{{"iban":"{FAULT_UNAVAILABLE_IBAN}","party_name":"Hans Weber","bic":"{FAULT_UNAVAILABLE_BIC}"}}"#
+        );
+        // 1st failure: PSP_UNAVAILABLE, circuit still Closed.
+        let (status, r1): (_, VerifyResponse) = post_verify(&router, &down_payload).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(r1.outcome, MatchOutcome::NotPossible);
+        assert_eq!(r1.reason_code, "PSP_UNAVAILABLE");
+        assert!(r1.degraded);
+        assert_eq!(r1.circuit_state, CircuitState::Closed);
+
+        // 2nd failure trips the circuit Open.
+        let (_, r2): (_, VerifyResponse) = post_verify(&router, &down_payload).await;
+        assert_eq!(r2.outcome, MatchOutcome::NotPossible);
+        assert_eq!(r2.reason_code, "PSP_UNAVAILABLE");
+        assert_eq!(r2.circuit_state, CircuitState::Open);
+
+        // 3rd call short-circuits immediately with CIRCUIT_OPEN.
+        let (_, r3): (_, VerifyResponse) = post_verify(&router, &down_payload).await;
+        assert_eq!(r3.outcome, MatchOutcome::NotPossible);
+        assert_eq!(r3.reason_code, "CIRCUIT_OPEN");
+        assert!(r3.degraded);
+        assert_eq!(r3.circuit_state, CircuitState::Open);
+
+        // Slow PSP breaches call_timeout -> degraded NOAP with PSP_TIMEOUT.
+        let slow_payload = format!(
+            r#"{{"iban":"FR7630006000011234567890189","party_name":"SG Tech","party_type":"legal_entity","bic":"{FAULT_SLOW_BIC}"}}"#
+        );
+        let (_, slow_res): (_, VerifyResponse) = post_verify(&router, &slow_payload).await;
+        assert_eq!(slow_res.outcome, MatchOutcome::NotPossible);
+        assert_eq!(slow_res.reason_code, "PSP_TIMEOUT");
+        assert!(slow_res.degraded);
+
+        // Healthy PSP remains completely unaffected by the tripped breakers.
+        let (_, ok_res): (_, VerifyResponse) = post_verify(
+            &router,
+            r#"{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez","bic":"CAIXESBBXXX"}"#,
+        )
+        .await;
+        assert_eq!(ok_res.outcome, MatchOutcome::Match);
+        assert_eq!(ok_res.circuit_state, CircuitState::Closed);
+    }
+
+    #[tokio::test]
+    async fn verify_validates_inputs_and_returns_problem_json() {
+        let router = app("test");
+
+        let post_raw = |content_type: Option<&'static str>, body: String| {
+            let router = router.clone();
+            async move {
+                let mut builder = Request::post("/v1/vop/verify");
+                if let Some(ct) = content_type {
+                    builder = builder.header(header::CONTENT_TYPE, ct);
+                }
+                let response = router
+                    .oneshot(builder.body(Body::from(body)).expect("request"))
+                    .await
+                    .expect("response");
+                let status = response.status();
+                assert_eq!(
+                    response.headers().get(header::CONTENT_TYPE),
+                    Some(&HeaderValue::from_static("application/problem+json"))
+                );
+                assert_eq!(
+                    response.headers().get(header::CACHE_CONTROL),
+                    Some(&HeaderValue::from_static("no-store"))
+                );
+                let bytes = response
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("body")
+                    .to_bytes();
+                let prob: Problem = serde_json::from_slice(&bytes).expect("problem json");
+                (status, prob)
+            }
+        };
+
+        let cases: Vec<(Option<&'static str>, String, StatusCode, &str)> = vec![
+            (
+                Some("application/json"),
+                r#"{"iban":"INVALID","party_name":"Maria Garcia"}"#.into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_iban",
+            ),
+            (
+                Some("application/json"),
+                r#"{"iban":"ES7921000813610123456789","party_name":"   "}"#.into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_party_name",
+            ),
+            (
+                Some("application/json"),
+                format!(
+                    r#"{{"iban":"ES7921000813610123456789","party_name":"{}"}}"#,
+                    "á".repeat(141)
+                ),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_party_name",
+            ),
+            (
+                Some("application/json"),
+                r#"{"iban":"ES7921000813610123456789","party_name":"Maria Garcia","bic":"BAD!"}"#
+                    .into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_bic",
+            ),
+            (
+                Some("application/json"),
+                r#"{"iban":"DE44500105175407324931","party_name":"Hans","bic":"CAIXESBBXXX"}"#
+                    .into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "bic_iban_country_mismatch",
+            ),
+            (
+                Some("application/json"),
+                r#"{"iban":"ES7921000813610123456789","party_name":"Maria","unknown":1}"#.into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_payload",
+            ),
+            (
+                Some("application/json"),
+                r#"{"iban":"ES7921000813610123456789","party_name":"Maria","party_type":"bot"}"#
+                    .into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_payload",
+            ),
+            (
+                Some("application/json"),
+                "{bad json".into(),
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+            ),
+            (
+                None,
+                r#"{"iban":"ES7921000813610123456789","party_name":"Maria"}"#.into(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+            ),
+            (
+                Some("application/json"),
+                format!(
+                    r#"{{"iban":"ES7921000813610123456789","party_name":"{}"}}"#,
+                    "A".repeat(MAX_BODY_BYTES + 100)
+                ),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+            ),
+        ];
+
+        for (ct, body, want_status, want_code) in cases {
+            let (status, prob) = post_raw(ct, body).await;
+            assert_eq!(status, want_status, "code={want_code}");
+            assert_eq!(prob.code, want_code);
+        }
+    }
+
+    #[test]
+    fn load_rules_handles_default_valid_file_and_errors() {
+        let default = load_rules(None).expect("embedded default");
+        assert!(!default.version.is_empty());
+
+        let missing = load_rules(Some(Path::new("/nonexistent/vop-rules.toml")))
+            .expect_err("missing path must fail");
+        assert!(matches!(missing, LoadRulesError::Io(_)));
+
+        let tmp = std::env::temp_dir().join("eci_vop_rules_test.toml");
+        std::fs::write(&tmp, "not valid toml = [").expect("write bad toml");
+        let bad = load_rules(Some(&tmp)).expect_err("bad toml");
+        assert!(matches!(bad, LoadRulesError::Rules(_)));
+
+        let valid_toml = include_str!("../../../vop-rules.toml");
+        std::fs::write(&tmp, valid_toml).expect("write valid toml");
+        let loaded = load_rules(Some(&tmp)).expect("valid file");
+        assert_eq!(loaded.version, default.version);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[tokio::test]

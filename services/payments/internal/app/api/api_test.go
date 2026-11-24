@@ -23,6 +23,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
 )
 
 func TestMain(m *testing.M) {
@@ -376,5 +377,149 @@ func TestRunErrors(t *testing.T) {
 		return nil, boom
 	}); !errors.Is(err, boom) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+type stubVerifier struct {
+	fn func(ctx context.Context, req vopclient.VerifyRequest) (vopclient.VerifyResponse, error)
+}
+
+func (s stubVerifier) Verify(ctx context.Context, req vopclient.VerifyRequest) (vopclient.VerifyResponse, error) {
+	return s.fn(ctx, req)
+}
+
+func TestVoPEndpointAndRunWiring(t *testing.T) {
+	vopSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/vop/verify" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(vopclient.VerifyResponse{
+			Outcome:      vopclient.OutcomeMatch,
+			ReasonCode:   "MATCH",
+			CircuitState: "closed",
+			RulesVersion: "2.0.0-sim",
+		})
+	}))
+	defer vopSrv.Close()
+
+	h := api.NewHandler(
+		config.Config{ServiceName: api.ServiceName, Environment: "test"},
+		nil,
+		api.Dependencies{VoP: vopclient.New(vopSrv.URL, time.Second)},
+	)
+
+	postVoP := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/vop", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := postVoP(`{"iban":"es79 2100 0813 6101 2345 6789","party_name":"Maria Garcia Lopez","bic":"caixesbbxxx"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("vop happy = %d %s", rec.Code, rec.Body.String())
+	}
+	var out vopclient.VerifyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Outcome != vopclient.OutcomeMatch {
+		t.Fatalf("vop response = %+v (err=%v)", out, err)
+	}
+
+	// Input validation cases.
+	for i, tc := range []struct {
+		body       string
+		wantStatus int
+	}{
+		{`{bad json`, http.StatusBadRequest},
+		{`{"iban":"BAD","party_name":"Maria"}`, http.StatusUnprocessableEntity},
+		{`{"iban":"ES7921000813610123456789","party_name":"   "}`, http.StatusUnprocessableEntity},
+		{`{"iban":"ES7921000813610123456789","party_name":"Maria","party_type":"robot"}`, http.StatusUnprocessableEntity},
+		{`{"iban":"ES7921000813610123456789","party_name":"Maria","bic":"BAD!"}`, http.StatusUnprocessableEntity},
+	} {
+		r := postVoP(tc.body)
+		if r.Code != tc.wantStatus {
+			t.Errorf("vop bad[%d] = %d, want %d (body=%s)", i, r.Code, tc.wantStatus, r.Body.String())
+		}
+	}
+
+	// Verifier returning validation error, client cancellation, and unexpected error.
+	errHandler := api.NewHandler(config.Config{ServiceName: api.ServiceName}, nil, api.Dependencies{
+		VoP: stubVerifier{fn: func(_ context.Context, req vopclient.VerifyRequest) (vopclient.VerifyResponse, error) {
+			switch req.PartyName {
+			case "TypedValErr":
+				return vopclient.VerifyResponse{}, &vopclient.ValidationError{Detail: "bad name"}
+			case "SentinelValErr":
+				return vopclient.VerifyResponse{}, errors.Join(vopclient.ErrValidation, errors.New("bad input"))
+			case "Cancelled":
+				return vopclient.VerifyResponse{}, context.Canceled
+			default:
+				return vopclient.VerifyResponse{}, errors.New("unexpected")
+			}
+		}},
+	})
+	for _, tc := range []struct {
+		name       string
+		wantStatus int
+	}{
+		{"TypedValErr", http.StatusUnprocessableEntity},
+		{"SentinelValErr", http.StatusUnprocessableEntity},
+		{"Boom", http.StatusInternalServerError},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/vop", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"`+tc.name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		errHandler.ServeHTTP(rec, req)
+		if rec.Code != tc.wantStatus {
+			t.Fatalf("%s status = %d, want %d", tc.name, rec.Code, tc.wantStatus)
+		}
+	}
+	// Client disconnect (context.Canceled) returns cleanly without writing a 500 problem body.
+	cancelRec := httptest.NewRecorder()
+	cancelReq := httptest.NewRequest(http.MethodPost, "/v1/vop", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"Cancelled"}`))
+	cancelReq.Header.Set("Content-Type", "application/json")
+	errHandler.ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Body.Len() != 0 {
+		t.Fatalf("cancelled request should not write 500 body, got %s", cancelRec.Body.String())
+	}
+
+	// Exercise Run() wiring with VOP_SERVICE_URL.
+	addrCh := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- api.Run(ctx, func(key string) string {
+			if key == "VOP_SERVICE_URL" {
+				return vopSrv.URL
+			}
+			return ""
+		}, &syncBuffer{}, func(network, _ string) (net.Listener, error) {
+			ln, err := net.Listen(network, "127.0.0.1:0")
+			if err == nil {
+				addrCh <- ln.Addr().String()
+			}
+			return ln, err
+		})
+	}()
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("run exited before listening: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for listener")
+	}
+	resp, err := http.Post("http://"+addr+"/v1/vop", "application/json", strings.NewReader(`{"iban":"ES7921000813610123456789","party_name":"Maria Garcia"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/vop: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/vop status = %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
 	}
 }

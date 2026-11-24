@@ -4,10 +4,13 @@
 //! `vop-service healthcheck` probes the local `/livez` endpoint and exits
 //! non-zero when unhealthy (Docker HEALTHCHECK in the distroless image).
 
-use std::{process::ExitCode, time::Duration};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
-use vop_service::{SERVICE_NAME, app, config::Config, healthcheck_addr, probe, serve};
+use vop_service::{
+    SERVICE_NAME, app_with_options, config::Config, directory::SimulatedDirectory,
+    healthcheck_addr, load_rules, probe, serve,
+};
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -33,12 +36,24 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         )
         .init();
 
+    let rules = load_rules(cfg.rules_path.as_deref())?;
     let listener = TcpListener::bind(cfg.listen_addr).await?;
-    tracing::info!(service = SERVICE_NAME, addr = %cfg.listen_addr, env = %cfg.environment, "http server listening");
+    tracing::info!(
+        service = SERVICE_NAME,
+        addr = %cfg.listen_addr,
+        env = %cfg.environment,
+        rules_version = %rules.version,
+        "http server listening"
+    );
 
     serve(
         listener,
-        app(cfg.environment),
+        app_with_options(
+            cfg.environment,
+            rules,
+            Arc::new(SimulatedDirectory::default()),
+            cfg.circuit_breaker,
+        ),
         shutdown_signal(),
         cfg.shutdown_timeout,
     )
