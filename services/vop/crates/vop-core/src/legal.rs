@@ -82,9 +82,24 @@ impl fmt::Display for LegalForm {
 }
 
 /// Ordered longest-first so multi-token suffixes (e.g. `GMBH CO KG`,
-/// `SOCIEDAD LIMITADA UNIPERSONAL`, `S L U`) match before shorter ones.
+/// `SOCIEDAD DE RESPONSABILIDAD LIMITADA`, `S L U`) match before shorter ones.
 const SUFFIX_PATTERNS: &[(&[&str], LegalForm)] = &[
-    // 4+ token forms
+    // 5 token forms
+    (
+        &[
+            "SOCIEDAD",
+            "DE",
+            "RESPONSABILIDAD",
+            "LIMITADA",
+            "UNIPERSONAL",
+        ],
+        LegalForm::SL,
+    ),
+    // 4 token forms
+    (
+        &["SOCIEDAD", "DE", "RESPONSABILIDAD", "LIMITADA"],
+        LegalForm::SL,
+    ),
     (&["GMBH", "UND", "CO", "KG"], LegalForm::GmbH),
     (&["SP", "Z", "O", "O"], LegalForm::SpZoo),
     (&["S", "A", "R", "L"], LegalForm::SARL),
@@ -95,7 +110,6 @@ const SUFFIX_PATTERNS: &[(&[&str], LegalForm)] = &[
     // 3 token forms
     (&["SOCIEDAD", "LIMITADA", "UNIPERSONAL"], LegalForm::SL),
     (&["SOCIEDAD", "ANONIMA", "UNIPERSONAL"], LegalForm::SA),
-    (&["SOCIEDAD", "DE", "RESPONSABILIDAD"], LegalForm::SL),
     (&["SOCIETA", "PER", "AZIONI"], LegalForm::SpA),
     (&["GMBH", "CO", "KG"], LegalForm::GmbH),
     (&["SP", "Z", "OO"], LegalForm::SpZoo),
@@ -117,6 +131,8 @@ const SUFFIX_PATTERNS: &[(&[&str], LegalForm)] = &[
     (&["B", "V"], LegalForm::BV),
     (&["N", "V"], LegalForm::NV),
     (&["S", "C"], LegalForm::Coop),
+    (&["E", "G"], LegalForm::Coop),
+    (&["A", "S"], LegalForm::NordicLtd),
     // 1 token forms
     (&["SLU"], LegalForm::SL),
     (&["SLNE"], LegalForm::SL),
@@ -148,8 +164,10 @@ const SUFFIX_PATTERNS: &[(&[&str], LegalForm)] = &[
     (&["SPZOO"], LegalForm::SpZoo),
     (&["COOP"], LegalForm::Coop),
     (&["SCOOP"], LegalForm::Coop),
+    (&["EG"], LegalForm::Coop),
     (&["OY"], LegalForm::NordicLtd),
     (&["AB"], LegalForm::NordicLtd),
+    (&["AS"], LegalForm::NordicLtd),
     (&["APS"], LegalForm::NordicLtd),
 ];
 
@@ -187,6 +205,11 @@ mod tests {
             ("ACME IBERIA S L", "ACME IBERIA", Some(LegalForm::SL)),
             ("ACME IBERIA SLU", "ACME IBERIA", Some(LegalForm::SL)),
             ("ACME SOCIEDAD LIMITADA", "ACME", Some(LegalForm::SL)),
+            (
+                "ACME SOCIEDAD DE RESPONSABILIDAD LIMITADA",
+                "ACME",
+                Some(LegalForm::SL),
+            ),
             ("BANCO EJEMPLO S A", "BANCO EJEMPLO", Some(LegalForm::SA)),
             ("MULLER GMBH CO KG", "MULLER", Some(LegalForm::GmbH)),
             ("MULLER GMBH", "MULLER", Some(LegalForm::GmbH)),
@@ -195,6 +218,8 @@ mod tests {
             ("FERRARI S P A", "FERRARI", Some(LegalForm::SpA)),
             ("ORLEN SP Z O O", "ORLEN", Some(LegalForm::SpZoo)),
             ("MONDRAGON S COOP", "MONDRAGON", Some(LegalForm::Coop)),
+            ("VOLKSBANK EG", "VOLKSBANK", Some(LegalForm::Coop)),
+            ("EQUINOR AS", "EQUINOR", Some(LegalForm::NordicLtd)),
             ("NOKIA OY", "NOKIA", Some(LegalForm::NordicLtd)),
         ];
         for (input, want_core, want_form) in cases {
@@ -202,6 +227,18 @@ mod tests {
             let (rest, form) = strip_trailing_legal_form(&t);
             assert_eq!(rest.join(" "), want_core, "input={input}");
             assert_eq!(form, want_form, "input={input}");
+        }
+    }
+
+    #[test]
+    fn suffix_patterns_are_ordered_longest_first() {
+        for pair in SUFFIX_PATTERNS.windows(2) {
+            assert!(
+                pair[0].0.len() >= pair[1].0.len(),
+                "{:?} must not precede longer pattern {:?}",
+                pair[0].0,
+                pair[1].0
+            );
         }
     }
 
