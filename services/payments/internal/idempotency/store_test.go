@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -106,6 +107,27 @@ func TestClaimReplayConflictAndAbort(t *testing.T) {
 	}
 	if replay.PaymentID == nil || *replay.PaymentID != payID {
 		t.Fatalf("replay paymentID = %v, want %v", replay.PaymentID, payID)
+	}
+
+	// 7. Expired entries and stale incomplete claims are reclaimed automatically.
+	if _, err := pool.Exec(ctx, `UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE key = 'idem-1'`); err != nil {
+		t.Fatalf("expire key: %v", err)
+	}
+	reclaimed, err := store.Claim(ctx, idempotency.ClaimParams{
+		Scope: "payment:acc1", Key: "idem-1", EndToEndID: "E2E-1", RequestHash: hash2, TTL: 500 * time.Microsecond,
+	})
+	if err != nil || reclaimed.Replay {
+		t.Fatalf("expired key should be reclaimed: %+v %v", reclaimed, err)
+	}
+	// Backdate created_at to simulate a crashed in-flight worker -> reclaimed.
+	if _, err := pool.Exec(ctx, `UPDATE idempotency_keys SET created_at = now() - interval '5 minutes' WHERE key = 'idem-1'`); err != nil {
+		t.Fatalf("backdate claim: %v", err)
+	}
+	staleReclaimed, err := store.Claim(ctx, idempotency.ClaimParams{
+		Scope: "payment:acc1", Key: "idem-1", EndToEndID: "E2E-1", RequestHash: hash2, StaleAfter: time.Minute,
+	})
+	if err != nil || staleReclaimed.Replay {
+		t.Fatalf("stale incomplete claim should be reclaimed: %+v %v", staleReclaimed, err)
 	}
 
 	// Cancelled context returns errors.

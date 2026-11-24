@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -206,5 +209,90 @@ func TestValidationErrors(t *testing.T) {
 	unknownDebtor.DebtorAccountID = uuid.New()
 	if _, err := svc.Initiate(ctx, "k", "", unknownDebtor); !errors.Is(err, ledger.ErrAccountNotFound) {
 		t.Fatalf("unknown debtor: got %v", err)
+	}
+}
+
+func TestConcurrentInitiateSameKeyAndDistinctPayments(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	ls := ledger.NewStore(pool)
+	is := idempotency.NewStore(pool)
+	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules())
+
+	omnibus, _ := svc.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES9121000418450200051332", BIC: "CAIXESBBXXX", HolderName: "Omnibus",
+		Kind: ledger.AccountKindSettlement, AllowNegative: true,
+	})
+	debtor, _ := svc.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES7921000813610123456789", BIC: "CAIXESBBXXX", HolderName: "Alice", Kind: ledger.AccountKindCustomer,
+	})
+	_, _ = ls.PostJournal(ctx, ledger.JournalInput{
+		Reference: "seed:conc", Description: "seed",
+		Postings: []ledger.PostingInput{
+			{AccountID: omnibus.ID, AmountMinor: -100_000, Bucket: ledger.BucketAvailable},
+			{AccountID: debtor.ID, AmountMinor: 100_000, Bucket: ledger.BucketAvailable},
+		},
+	})
+
+	// 1. 10 goroutines send the exact same Idempotency-Key -> exactly 1 hold created.
+	req := payments.CreateRequest{
+		DebtorAccountID: debtor.ID,
+		CreditorIBAN:    "DE89370400440532013000",
+		CreditorBIC:     "COBADEFFXXX",
+		CreditorName:    "Bob",
+		AmountMinor:     2_000,
+		EndToEndID:      "E2E-SAME-KEY",
+	}
+	var wg sync.WaitGroup
+	var createdCount atomic.Int64
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := svc.Initiate(ctx, "same-key", "", req)
+			switch {
+			case err == nil && !res.Replay:
+				createdCount.Add(1)
+			case err == nil && res.Replay, errors.Is(err, idempotency.ErrInProgress):
+			default:
+				t.Errorf("unexpected err: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if createdCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 creation for same key, got %d", createdCount.Load())
+	}
+
+	// 2. Even after idempotency key expires/deleted, reusing the same EndToEndId
+	// hits payments_debtor_account_id_end_to_end_id_key and returns ErrDuplicateEndToEndID.
+	_, _ = pool.Exec(ctx, `DELETE FROM idempotency_keys`)
+	if _, err := svc.Initiate(ctx, "fresh-key-after-expiry", "", req); !errors.Is(err, idempotency.ErrDuplicateEndToEndID) {
+		t.Fatalf("expected ErrDuplicateEndToEndID after expiry, got %v", err)
+	}
+
+	// 3. 12 concurrent distinct payments on the same debtor trigger RunInTx retries cleanly.
+	var wg2 sync.WaitGroup
+	for i := range 12 {
+		wg2.Add(1)
+		go func(idx int) {
+			defer wg2.Done()
+			r := req
+			r.AmountMinor = 1_000
+			r.EndToEndID = fmt.Sprintf("E2E-CONC-%d", idx)
+			if _, err := svc.Initiate(ctx, fmt.Sprintf("key-conc-%d", idx), "", r); err != nil {
+				t.Errorf("concurrent payment %d failed: %v", idx, err)
+			}
+		}(i)
+	}
+	wg2.Wait()
+
+	_, head, _ := ls.GetAccount(ctx, debtor.ID)
+	if head.HeldMinor != 14_000 || head.AvailableMinor != 86_000 {
+		t.Fatalf("unexpected head after concurrent holds: %+v", head)
+	}
+	report, err := ls.VerifyInvariants(ctx)
+	if err != nil || !report.OK() {
+		t.Fatalf("invariants failed: %+v %v", report, err)
 	}
 }

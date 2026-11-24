@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -139,11 +140,9 @@ type paymentHandlers struct {
 }
 
 type createAccountRequest struct {
-	IBAN          string             `json:"iban"`
-	BIC           string             `json:"bic"`
-	HolderName    string             `json:"holder_name"`
-	Kind          ledger.AccountKind `json:"kind"`
-	AllowNegative bool               `json:"allow_negative"`
+	IBAN       string `json:"iban"`
+	BIC        string `json:"bic"`
+	HolderName string `json:"holder_name"`
 }
 
 func (h *paymentHandlers) createAccount(w http.ResponseWriter, r *http.Request) {
@@ -151,15 +150,13 @@ func (h *paymentHandlers) createAccount(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Kind == "" {
-		req.Kind = ledger.AccountKindCustomer
-	}
+	// Public account creation only creates non-overdraft customer accounts;
+	// settlement/omnibus accounts are provisioned out-of-band.
 	acc, err := h.svc.CreateAccount(r.Context(), ledger.CreateAccountParams{
-		IBAN:          req.IBAN,
-		BIC:           req.BIC,
-		HolderName:    req.HolderName,
-		Kind:          req.Kind,
-		AllowNegative: req.AllowNegative,
+		IBAN:       req.IBAN,
+		BIC:        req.BIC,
+		HolderName: req.HolderName,
+		Kind:       ledger.AccountKindCustomer,
 	})
 	if err != nil {
 		h.writeError(r.Context(), w, err)
@@ -217,11 +214,11 @@ func (h *paymentHandlers) getAccountLedger(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, http.StatusBadRequest, "invalid_id", "invalid account UUID")
 		return
 	}
-	limit, ok := parseOptionalInt(w, r, "limit")
+	limit, ok := parseOptionalInt(w, r, "limit", 1, 500)
 	if !ok {
 		return
 	}
-	offset, ok := parseOptionalInt(w, r, "offset")
+	offset, ok := parseOptionalInt(w, r, "offset", 0, 1_000_000)
 	if !ok {
 		return
 	}
@@ -237,7 +234,7 @@ func (h *paymentHandlers) getAccountLedger(w http.ResponseWriter, r *http.Reques
 func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, payments.ErrValidation), errors.Is(err, ledger.ErrInvalidInput), errors.Is(err, idempotency.ErrInvalidInput):
-		writeProblem(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
+		writeProblem(w, http.StatusUnprocessableEntity, "validation_error", sanitizeDetail(err))
 	case errors.Is(err, idempotency.ErrKeyConflict):
 		writeProblem(w, http.StatusUnprocessableEntity, "idempotency_key_conflict", "Idempotency-Key was already used with a different request payload")
 	case errors.Is(err, idempotency.ErrDuplicateEndToEndID):
@@ -248,6 +245,8 @@ func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter,
 		writeProblem(w, http.StatusConflict, "duplicate_iban", "an account with this IBAN already exists")
 	case errors.Is(err, ledger.ErrInsufficientFunds):
 		writeProblem(w, http.StatusUnprocessableEntity, "insufficient_funds", "debtor account has insufficient available liquidity")
+	case errors.Is(err, ledger.ErrConcurrencyConflict):
+		writeProblem(w, http.StatusServiceUnavailable, "concurrency_conflict", "ledger contention detected; please retry")
 	case errors.Is(err, ledger.ErrAccountNotFound), errors.Is(err, payments.ErrPaymentNotFound):
 		writeProblem(w, http.StatusNotFound, "not_found", "requested resource does not exist")
 	default:
@@ -256,29 +255,47 @@ func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter,
 	}
 }
 
+func sanitizeDetail(err error) string {
+	msg := err.Error()
+	for _, prefix := range []string{"payments: validation error: ", "iso20022: ", "ledger: invalid input: ", "idempotency: invalid input: "} {
+		msg = strings.TrimPrefix(msg, prefix)
+	}
+	return msg
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size")
+			return false
+		}
 		writeProblem(w, http.StatusBadRequest, "invalid_json", "malformed or unknown JSON field in request body")
 		return false
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds maximum size")
+			return false
+		}
 		writeProblem(w, http.StatusBadRequest, "invalid_json", "request body must contain a single JSON object")
 		return false
 	}
 	return true
 }
 
-func parseOptionalInt(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
+func parseOptionalInt(w http.ResponseWriter, r *http.Request, name string, minVal, maxVal int) (int, bool) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {
 		return 0, true
 	}
 	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		writeProblem(w, http.StatusBadRequest, "invalid_query", fmt.Sprintf("query parameter %q must be a non-negative integer", name))
+	if err != nil || v < minVal || v > maxVal {
+		writeProblem(w, http.StatusBadRequest, "invalid_query", fmt.Sprintf("query parameter %q must be an integer in %d..%d", name, minVal, maxVal))
 		return 0, false
 	}
 	return v, true

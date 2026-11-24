@@ -57,6 +57,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
         "422":
           $ref: "#/components/responses/Problem"
 
@@ -111,8 +113,16 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
         "422":
           description: Validation error, Idempotency-Key payload mismatch, or insufficient funds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: Transient ledger contention; safe to retry with the same Idempotency-Key
           content:
             application/problem+json:
               schema:
@@ -195,8 +205,6 @@ components:
         iban: { type: string }
         bic: { type: string }
         holder_name: { type: string, minLength: 1, maxLength: 140 }
-        kind: { type: string, enum: [customer, settlement, suspense], default: customer }
-        allow_negative: { type: boolean, default: false }
 
     Account:
       type: object
@@ -220,7 +228,7 @@ components:
         creditor_iban: { type: string }
         creditor_bic: { type: string }
         creditor_name: { type: string, minLength: 1, maxLength: 140 }
-        amount_minor: { type: integer, format: int64, minimum: 1 }
+        amount_minor: { type: integer, format: int64, minimum: 1, maximum: 10000000 }
         currency: { type: string, const: EUR, default: EUR }
         end_to_end_id: { type: string, minLength: 1, maxLength: 35 }
         remittance_info: { type: string, maxLength: 140 }

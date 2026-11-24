@@ -97,13 +97,19 @@ func TestPaymentEndpointsAndIdempotencyHTTP(t *testing.T) {
 		return rec
 	}
 
-	// 1. Create omnibus + debtor accounts via POST /v1/accounts.
-	rec := doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES9121000418450200051332","bic":"CAIXESBBXXX","holder_name":"Omnibus","kind":"settlement","allow_negative":true}`, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create omnibus = %d %s", rec.Code, rec.Body.String())
+	// 1. Provision omnibus via ledger store (privileged); create customer via POST /v1/accounts.
+	omnibus, err := ls.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES9121000418450200051332", BIC: "CAIXESBBXXX", HolderName: "Omnibus",
+		Kind: ledger.AccountKindSettlement, AllowNegative: true,
+	})
+	if err != nil {
+		t.Fatalf("create omnibus: %v", err)
 	}
-	var omnibus payments.AccountView
-	_ = json.Unmarshal(rec.Body.Bytes(), &omnibus)
+	// Public POST /v1/accounts rejects privileged fields (allow_negative / kind).
+	rec := doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES7921000813610123456789","bic":"CAIXESBBXXX","holder_name":"Bad","allow_negative":true}`, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("privileged field should return 400, got %d %s", rec.Code, rec.Body.String())
+	}
 
 	rec = doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES7921000813610123456789","bic":"CAIXESBBXXX","holder_name":"Alice Garcia"}`, nil)
 	if rec.Code != http.StatusCreated {
@@ -140,8 +146,9 @@ func TestPaymentEndpointsAndIdempotencyHTTP(t *testing.T) {
 		t.Fatalf("decode payment: %v", err)
 	}
 
-	// 3. Exact replay -> 201 + Idempotent-Replay: true + identical payment.
-	replay := doJSON(http.MethodPost, "/v1/payments", payBody, map[string]string{"Idempotency-Key": "http-idem-1"})
+	// 3. Exact replay (even with currency omitted -> canonical EUR) -> 201 + Idempotent-Replay: true.
+	canonBody := strings.Replace(payBody, `,"currency":"EUR"`, "", 1)
+	replay := doJSON(http.MethodPost, "/v1/payments", canonBody, map[string]string{"Idempotency-Key": "http-idem-1"})
 	if replay.Code != http.StatusCreated || replay.Header().Get("Idempotent-Replay") != "true" {
 		t.Fatalf("replay = %d hdr=%q body=%s", replay.Code, replay.Header().Get("Idempotent-Replay"), replay.Body.String())
 	}
@@ -197,11 +204,13 @@ func TestPaymentEndpointsAndIdempotencyHTTP(t *testing.T) {
 		t.Fatalf("ledger view = %+v %v", ledgerView, err)
 	}
 
-	// 9. Bad requests, unknown fields, trailing JSON, invalid UUIDs, 404s, invalid query params.
+	// 9. Bad requests, oversized body (413), unknown fields, trailing JSON, invalid UUIDs, 404s, invalid query params.
+	huge := `{"iban":"` + strings.Repeat("A", 70<<10) + `"}`
 	badCases := []struct {
 		method, path, body string
 		wantStatus         int
 	}{
+		{http.MethodPost, "/v1/accounts", huge, http.StatusRequestEntityTooLarge},
 		{http.MethodPost, "/v1/accounts", `{bad json`, http.StatusBadRequest},
 		{http.MethodPost, "/v1/accounts", `{"iban":"DE89370400440532013000","unknown":1}`, http.StatusBadRequest},
 		{http.MethodPost, "/v1/payments", `{}{}`, http.StatusBadRequest},
@@ -210,7 +219,8 @@ func TestPaymentEndpointsAndIdempotencyHTTP(t *testing.T) {
 		{http.MethodGet, "/v1/payments/" + uuid.NewString(), "", http.StatusNotFound},
 		{http.MethodGet, "/v1/accounts/not-a-uuid/ledger", "", http.StatusBadRequest},
 		{http.MethodGet, "/v1/accounts/" + uuid.NewString() + "/ledger", "", http.StatusNotFound},
-		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?limit=-1", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?limit=0", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?limit=501", "", http.StatusBadRequest},
 		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?offset=abc", "", http.StatusBadRequest},
 	}
 	for i, tc := range badCases {

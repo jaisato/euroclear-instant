@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
@@ -242,6 +243,10 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 			&pay.CreatedAt, &pay.UpdatedAt,
 		)
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payments_debtor_account_id_end_to_end_id_key" {
+				return fmt.Errorf("%w: %s", idempotency.ErrDuplicateEndToEndID, norm.EndToEndID)
+			}
 			return fmt.Errorf("payments: insert payment: %w", err)
 		}
 

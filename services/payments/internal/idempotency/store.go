@@ -19,10 +19,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// DefaultTTL is how long completed idempotency records are retained.
-const DefaultTTL = 24 * time.Hour
-
 const (
+	// DefaultTTL is how long completed idempotency records are retained.
+	DefaultTTL = 24 * time.Hour
+	// DefaultStaleAfter is when an incomplete claim (status_code IS NULL) is
+	// considered abandoned after a process crash and may be reclaimed.
+	DefaultStaleAfter = 2 * time.Minute
+
+	maxClaimAttempts       = 3
 	pgErrUniqueViolation   = "23505"
 	constraintScopeKey     = "idempotency_keys_pkey"
 	constraintScopeEnd2End = "idempotency_keys_scope_end_to_end_id_key"
@@ -43,6 +47,7 @@ type ClaimParams struct {
 	EndToEndID  string
 	RequestHash string
 	TTL         time.Duration
+	StaleAfter  time.Duration
 }
 
 // ClaimResult reports whether the caller acquired a new claim or should replay
@@ -71,6 +76,7 @@ func HashRequest(canonical []byte) string {
 }
 
 // Claim atomically reserves (scope, key, end_to_end_id).
+//   - Expired entries and stale incomplete claims are reclaimed automatically.
 //   - Fresh key: returns Replay=false; caller must CompleteTx or Abort.
 //   - Existing key, same hash, completed: returns Replay=true with stored response.
 //   - Existing key, same hash, incomplete: returns ErrInProgress.
@@ -86,54 +92,75 @@ func (s *Store) Claim(ctx context.Context, p ClaimParams) (ClaimResult, error) {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
+	staleAfter := p.StaleAfter
+	if staleAfter <= 0 {
+		staleAfter = DefaultStaleAfter
+	}
 	var e2e *string
 	if trimmed := strings.TrimSpace(p.EndToEndID); trimmed != "" {
 		e2e = &trimmed
 	}
 
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO idempotency_keys (scope, key, end_to_end_id, request_hash, expires_at)
-		VALUES ($1, $2, $3, $4, now() + $5::interval)
-	`, scope, key, e2e, p.RequestHash, ttl.String())
-	if err == nil {
-		return ClaimResult{Replay: false}, nil
-	}
+	for range maxClaimAttempts {
+		// Reclaim expired entries or stale incomplete claims for this key/E2EId.
+		if _, err := s.pool.Exec(ctx, `
+			DELETE FROM idempotency_keys
+			 WHERE scope = $1
+			   AND (key = $2 OR ($3::text IS NOT NULL AND end_to_end_id = $3))
+			   AND (expires_at <= now() OR (status_code IS NULL AND created_at <= now() - make_interval(secs => $4)))
+		`, scope, key, e2e, staleAfter.Seconds()); err != nil {
+			return ClaimResult{}, fmt.Errorf("idempotency: reclaim stale: %w", err)
+		}
 
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != pgErrUniqueViolation {
-		return ClaimResult{}, fmt.Errorf("idempotency: claim: %w", err)
-	}
-	if pgErr.ConstraintName == constraintScopeEnd2End {
-		return ClaimResult{}, fmt.Errorf("%w: %s", ErrDuplicateEndToEndID, p.EndToEndID)
-	}
-	if pgErr.ConstraintName != constraintScopeKey {
-		return ClaimResult{}, fmt.Errorf("idempotency: claim conflict: %w", err)
-	}
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO idempotency_keys (scope, key, end_to_end_id, request_hash, expires_at)
+			VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
+		`, scope, key, e2e, p.RequestHash, ttl.Seconds())
+		if err == nil {
+			return ClaimResult{Replay: false}, nil
+		}
 
-	var storedHash string
-	var statusCode *int
-	var respBody json.RawMessage
-	var paymentID *uuid.UUID
-	err = s.pool.QueryRow(ctx, `
-		SELECT request_hash, status_code, response_body, payment_id
-		  FROM idempotency_keys
-		 WHERE scope = $1 AND key = $2
-	`, scope, key).Scan(&storedHash, &statusCode, &respBody, &paymentID)
-	if err != nil {
-		return ClaimResult{}, fmt.Errorf("idempotency: load existing key: %w", err)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgErrUniqueViolation {
+			return ClaimResult{}, fmt.Errorf("idempotency: claim: %w", err)
+		}
+		if pgErr.ConstraintName == constraintScopeEnd2End {
+			return ClaimResult{}, fmt.Errorf("%w: %s", ErrDuplicateEndToEndID, p.EndToEndID)
+		}
+		if pgErr.ConstraintName != constraintScopeKey {
+			return ClaimResult{}, fmt.Errorf("idempotency: claim conflict: %w", err)
+		}
+
+		var storedHash string
+		var statusCode *int
+		var respBody json.RawMessage
+		var paymentID *uuid.UUID
+		err = s.pool.QueryRow(ctx, `
+			SELECT request_hash, status_code, response_body, payment_id
+			  FROM idempotency_keys
+			 WHERE scope = $1 AND key = $2
+		`, scope, key).Scan(&storedHash, &statusCode, &respBody, &paymentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Concurrent Abort deleted the row between our conflict and SELECT; retry.
+			continue
+		}
+		if err != nil {
+			return ClaimResult{}, fmt.Errorf("idempotency: load existing key: %w", err)
+		}
+		if storedHash != p.RequestHash {
+			return ClaimResult{}, fmt.Errorf("%w: key=%s", ErrKeyConflict, key)
+		}
+		if statusCode == nil {
+			return ClaimResult{}, fmt.Errorf("%w: key=%s", ErrInProgress, key)
+		}
+		return ClaimResult{
+			Replay:       true,
+			StatusCode:   *statusCode,
+			ResponseBody: respBody,
+			PaymentID:    paymentID,
+		}, nil
 	}
-	if storedHash != p.RequestHash {
-		return ClaimResult{}, fmt.Errorf("%w: key=%s", ErrKeyConflict, key)
-	}
-	if statusCode == nil {
-		return ClaimResult{}, fmt.Errorf("%w: key=%s", ErrInProgress, key)
-	}
-	return ClaimResult{
-		Replay:       true,
-		StatusCode:   *statusCode,
-		ResponseBody: respBody,
-		PaymentID:    paymentID,
-	}, nil
+	return ClaimResult{}, fmt.Errorf("%w: key=%s", ErrInProgress, key)
 }
 
 // CompleteTx records the final HTTP response for an active claim inside tx so
