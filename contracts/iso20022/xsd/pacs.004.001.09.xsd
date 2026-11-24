@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.004.001.09"
+           xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="urn:iso:std:iso:20022:tech:xsd:pacs.004.001.09"
+           elementFormDefault="qualified">
+
+  <xs:element name="Document" type="Document"/>
+
+  <xs:complexType name="Document">
+    <xs:sequence>
+      <xs:element name="PmtRtr" type="PaymentReturnV09"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="PaymentReturnV09">
+    <xs:sequence>
+      <xs:element name="GrpHdr" type="GroupHeader90"/>
+      <xs:element name="TxInf" type="PaymentTransaction112" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="GroupHeader90">
+    <xs:sequence>
+      <xs:element name="MsgId" type="Max35Text"/>
+      <xs:element name="CreDtTm" type="xs:dateTime"/>
+      <xs:element name="NbOfTxs" type="Max15NumericText"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="PaymentTransaction112">
+    <xs:sequence>
+      <xs:element name="RtrId" type="Max35Text"/>
+      <xs:element name="OrgnlEndToEndId" type="Max35Text"/>
+      <xs:element name="OrgnlTxId" type="Max35Text"/>
+      <xs:element name="OrgnlUETR" type="UUIDv4Identifier"/>
+      <xs:element name="RtrdIntrBkSttlmAmt" type="ActiveCurrencyAndAmount"/>
+      <xs:element name="RtrRsnInf" type="PaymentReturnReason6"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="ActiveCurrencyAndAmount">
+    <xs:simpleContent>
+      <xs:extension base="ActiveCurrencyAndAmountSimpleType">
+        <xs:attribute name="Ccy" type="ActiveCurrencyCode" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:simpleType name="ActiveCurrencyAndAmountSimpleType">
+    <xs:restriction base="xs:decimal">
+      <xs:minExclusive value="0"/>
+      <xs:fractionDigits value="2"/>
+      <xs:totalDigits value="18"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="ActiveCurrencyCode">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="PaymentReturnReason6">
+    <xs:sequence>
+      <xs:element name="Rsn" type="ReturnReason5Choice"/>
+      <xs:element name="AddtlInf" type="Max105Text" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="ReturnReason5Choice">
+    <xs:sequence>
+      <xs:element name="Cd" type="ReasonCode"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:simpleType name="ReasonCode">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="UUIDv4Identifier">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Max15NumericText">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{1,15}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Max35Text">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/>
+      <xs:maxLength value="35"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Max105Text">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/>
+      <xs:maxLength value="105"/>
+    </xs:restriction>
+  </xs:simpleType>
+</xs:schema>
