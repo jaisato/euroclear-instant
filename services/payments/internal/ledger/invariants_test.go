@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"pgregory.net/rapid"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
@@ -19,20 +20,22 @@ import (
 // randomised sequence of transfers, holds, settlements, releases and duplicate
 // references against a real PostgreSQL 16 ledger.Store.
 type ledgerMachine struct {
-	ctx        context.Context
-	store      *ledger.Store
-	accounts   []uuid.UUID
-	avail      map[uuid.UUID]int64
-	held       map[uuid.UUID]int64
-	activeHold map[uuid.UUID]modelHold
-	usedRefs   []string
-	opSeq      int
-	outboxCnt  int
+	ctx         context.Context
+	pool        *pgxpool.Pool
+	store       *ledger.Store
+	accounts    []uuid.UUID
+	avail       map[uuid.UUID]int64
+	held        map[uuid.UUID]int64
+	activeHolds []modelHold // insertion-ordered for deterministic rapid shrinking
+	usedRefs    []string
+	opSeq       int
+	outboxCnt   int
 }
 
 type modelHold struct {
-	account uuid.UUID
-	amount  int64
+	paymentID uuid.UUID
+	account   uuid.UUID
+	amount    int64
 }
 
 func (m *ledgerMachine) Transfer(t *rapid.T) {
@@ -51,8 +54,9 @@ func (m *ledgerMachine) Transfer(t *rapid.T) {
 		},
 	})
 
-	// Account 0 is the omnibus settlement account (allow_negative = true).
-	canAfford := from == m.accounts[0] || m.avail[from] >= amt
+	// Account 0 is the omnibus settlement account (allow_negative = true);
+	// self-transfers net to zero on the same account.
+	canAfford := from == m.accounts[0] || from == to || m.avail[from] >= amt
 	if !canAfford {
 		if !errors.Is(err, ledger.ErrInsufficientFunds) {
 			t.Fatalf("expected ErrInsufficientFunds (avail=%d amt=%d), got %v", m.avail[from], amt, err)
@@ -88,43 +92,43 @@ func (m *ledgerMachine) ReserveHold(t *rapid.T) {
 	}
 	m.avail[acc] -= amt
 	m.held[acc] += amt
-	m.activeHold[payID] = modelHold{account: acc, amount: amt}
+	m.activeHolds = append(m.activeHolds, modelHold{paymentID: payID, account: acc, amount: amt})
 	m.outboxCnt++
 }
 
 func (m *ledgerMachine) SettleHold(t *rapid.T) {
-	if len(m.activeHold) == 0 {
+	if len(m.activeHolds) == 0 {
 		t.Skip("no active holds")
 	}
-	payID := pickHoldID(t, m.activeHold)
-	h := m.activeHold[payID]
+	idx := rapid.IntRange(0, len(m.activeHolds)-1).Draw(t, "holdIdx")
+	h := m.activeHolds[idx]
 	creditor := m.accounts[rapid.IntRange(1, len(m.accounts)-1).Draw(t, "creditor")]
 
 	if _, err := m.store.SettleHold(m.ctx, ledger.SettleHoldParams{
-		PaymentID:         payID,
+		PaymentID:         h.paymentID,
 		CreditorAccountID: creditor,
 	}); err != nil {
 		t.Fatalf("SettleHold failed: %v", err)
 	}
 	m.held[h.account] -= h.amount
 	m.avail[creditor] += h.amount
-	delete(m.activeHold, payID)
+	m.activeHolds = append(m.activeHolds[:idx], m.activeHolds[idx+1:]...)
 	m.outboxCnt++
 }
 
 func (m *ledgerMachine) ReleaseHold(t *rapid.T) {
-	if len(m.activeHold) == 0 {
+	if len(m.activeHolds) == 0 {
 		t.Skip("no active holds")
 	}
-	payID := pickHoldID(t, m.activeHold)
-	h := m.activeHold[payID]
+	idx := rapid.IntRange(0, len(m.activeHolds)-1).Draw(t, "holdIdx")
+	h := m.activeHolds[idx]
 
-	if _, err := m.store.ReleaseHold(m.ctx, ledger.ReleaseHoldParams{PaymentID: payID}); err != nil {
+	if _, err := m.store.ReleaseHold(m.ctx, ledger.ReleaseHoldParams{PaymentID: h.paymentID}); err != nil {
 		t.Fatalf("ReleaseHold failed: %v", err)
 	}
 	m.held[h.account] -= h.amount
 	m.avail[h.account] += h.amount
-	delete(m.activeHold, payID)
+	m.activeHolds = append(m.activeHolds[:idx], m.activeHolds[idx+1:]...)
 	m.outboxCnt++
 }
 
@@ -166,21 +170,13 @@ func (m *ledgerMachine) Check(t *rapid.T) {
 	if err != nil || !report.OK() {
 		t.Fatalf("VerifyInvariants failed: %+v %v", report, err)
 	}
-	events, err := m.store.ListOutbox(m.ctx, 500)
-	if err != nil {
-		t.Fatalf("ListOutbox: %v", err)
+	var outboxCount int
+	if err := m.pool.QueryRow(m.ctx, `SELECT COUNT(*) FROM outbox`).Scan(&outboxCount); err != nil {
+		t.Fatalf("count outbox: %v", err)
 	}
-	if len(events) != m.outboxCnt {
-		t.Fatalf("outbox count = %d, want %d", len(events), m.outboxCnt)
+	if outboxCount != m.outboxCnt {
+		t.Fatalf("outbox count = %d, want %d", outboxCount, m.outboxCnt)
 	}
-}
-
-func pickHoldID(t *rapid.T, m map[uuid.UUID]modelHold) uuid.UUID {
-	ids := make([]uuid.UUID, 0, len(m))
-	for id := range m {
-		ids = append(ids, id)
-	}
-	return ids[rapid.IntRange(0, len(ids)-1).Draw(t, "holdIdx")]
 }
 
 func TestLedgerStateMachineProperties(t *testing.T) {
@@ -200,12 +196,12 @@ func TestLedgerStateMachineProperties(t *testing.T) {
 			"FR1420041010050500013M02606",
 		}
 		m := &ledgerMachine{
-			ctx:        ctx,
-			store:      store,
-			accounts:   make([]uuid.UUID, 0, len(ibans)),
-			avail:      make(map[uuid.UUID]int64, len(ibans)),
-			held:       make(map[uuid.UUID]int64, len(ibans)),
-			activeHold: make(map[uuid.UUID]modelHold),
+			ctx:      ctx,
+			pool:     pool,
+			store:    store,
+			accounts: make([]uuid.UUID, 0, len(ibans)),
+			avail:    make(map[uuid.UUID]int64, len(ibans)),
+			held:     make(map[uuid.UUID]int64, len(ibans)),
 		}
 		for i, iban := range ibans {
 			kind := ledger.AccountKindCustomer
@@ -327,7 +323,7 @@ func TestHighConcurrencyCrossTransfersAndDuplicateRetries(t *testing.T) {
 				switch {
 				case rErr == nil:
 					resolved.Add(1)
-				case errors.Is(rErr, ledger.ErrHoldAlreadyResolved), errors.Is(rErr, ledger.ErrHoldNotFound):
+				case errors.Is(rErr, ledger.ErrHoldAlreadyResolved):
 				default:
 					t.Errorf("unexpected resolve err: %v", rErr)
 				}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -57,6 +58,10 @@ func runVerify(ctx context.Context, args []string, getenv func(string) string, s
 	dsnFlag := fs.String("dsn", "", "PostgreSQL connection string (defaults to DATABASE_URL)")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
+		return ExitError
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "ledgerctl verify: unexpected positional arguments: %v\n", fs.Args())
 		return ExitError
 	}
 
@@ -110,6 +115,10 @@ func runMigrate(ctx context.Context, args []string, getenv func(string) string, 
 	if err := fs.Parse(args); err != nil {
 		return ExitError
 	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "ledgerctl migrate: unexpected positional arguments: %v\n", fs.Args())
+		return ExitError
+	}
 
 	pool, err := connect(ctx, resolveDSN(*dsnFlag, getenv))
 	if err != nil {
@@ -139,9 +148,12 @@ func connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("ledgerctl: parse dsn: %w", err)
+		// Never wrap the raw pgxpool parse error: *url.Error echoes DSN passwords.
+		return nil, fmt.Errorf("ledgerctl: invalid PostgreSQL DSN format")
 	}
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ledgerctl: ping postgres: %w", err)
 	}

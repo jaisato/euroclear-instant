@@ -112,10 +112,12 @@ func TestUsageAndConnectionErrors(t *testing.T) {
 		nil,
 		{"unknown"},
 		{"verify", "--unknown-flag"},
+		{"verify", "extra-arg"},
 		{"migrate", "--unknown-flag"},
+		{"migrate", "extra-arg"},
 		{"verify"},
 		{"migrate"},
-		{"verify", "--dsn=://bad"},
+		{"verify", "--dsn=postgres://user:s3cr3t@host:badport/db"},
 		{"verify", "--dsn=postgres://postgres:postgres@127.0.0.1:1/ledger?connect_timeout=1"},
 		{"migrate", "--dsn=postgres://postgres:postgres@127.0.0.1:1/ledger?connect_timeout=1"},
 	}
@@ -123,6 +125,9 @@ func TestUsageAndConnectionErrors(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := ledgerctl.Run(ctx, args, noEnv, &stdout, &stderr); code != ledgerctl.ExitError {
 			t.Errorf("case[%d] args=%v: exit=%d, want %d", i, args, code, ledgerctl.ExitError)
+		}
+		if strings.Contains(stderr.String(), "s3cr3t") {
+			t.Errorf("case[%d] leaked DSN secret in stderr: %s", i, stderr.String())
 		}
 	}
 
