@@ -1,11 +1,13 @@
 package ledger
 
 import (
-	"cmp"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -166,6 +168,9 @@ func (s *Store) CreateHold(ctx context.Context, p CreateHoldParams) (Hold, error
 	if p.PaymentID == uuid.Nil || p.AccountID == uuid.Nil || p.AmountMinor <= 0 {
 		return Hold{}, fmt.Errorf("%w: payment_id, account_id and positive amount_minor are required", ErrInvalidInput)
 	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
 		desc = "SEPA Instant liquidity reservation"
@@ -222,6 +227,9 @@ func (s *Store) SettleHold(ctx context.Context, p SettleHoldParams) (Hold, error
 	if p.PaymentID == uuid.Nil || p.CreditorAccountID == uuid.Nil {
 		return Hold{}, fmt.Errorf("%w: payment_id and creditor_account_id are required", ErrInvalidInput)
 	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
 		desc = "SEPA Instant settlement"
@@ -234,6 +242,9 @@ func (s *Store) SettleHold(ctx context.Context, p SettleHoldParams) (Hold, error
 func (s *Store) ReleaseHold(ctx context.Context, p ReleaseHoldParams) (Hold, error) {
 	if p.PaymentID == uuid.Nil {
 		return Hold{}, fmt.Errorf("%w: payment_id is required", ErrInvalidInput)
+	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
 	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
@@ -253,10 +264,13 @@ func (s *Store) resolveHold(
 	var resolved Hold
 	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var h Hold
+		// Lock order is always holds -> sorted account_heads, which cannot
+		// deadlock with PostJournal or CreateHold.
 		err := tx.QueryRow(ctx, `
 			SELECT id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
 			  FROM holds
 			 WHERE payment_id = $1
+			   FOR UPDATE
 		`, paymentID).Scan(
 			&h.ID, &h.PaymentID, &h.AccountID, &h.AmountMinor,
 			&h.Status, &h.HoldJournalID, &h.ResolutionJournalID,
@@ -306,11 +320,6 @@ func (s *Store) resolveHold(
 			&resolved.Status, &resolved.HoldJournalID, &resolved.ResolutionJournalID,
 			&resolved.CreatedAt, &resolved.ResolvedAt,
 		)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Another concurrent transaction resolved this hold before us; retry so we
-			// return ErrHoldAlreadyResolved cleanly after rollback.
-			return errRetryableConflict
-		}
 		if err != nil {
 			return fmt.Errorf("ledger: update hold: %w", err)
 		}
@@ -345,9 +354,7 @@ func (s *Store) GetHold(ctx context.Context, paymentID uuid.UUID) (Hold, error) 
 
 // ListPostings returns the most recent postings for accountID (newest first).
 func (s *Store) ListPostings(ctx context.Context, accountID uuid.UUID, limit, offset int) ([]Posting, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 50
-	}
+	limit = clampLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}
@@ -376,9 +383,7 @@ func (s *Store) ListPostings(ctx context.Context, accountID uuid.UUID, limit, of
 
 // ListOutbox returns the oldest outbox events up to limit.
 func (s *Store) ListOutbox(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 50
-	}
+	limit = clampLimit(limit)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, aggregate_type, aggregate_id, event_type, payload, COALESCE(trace_parent, ''), created_at
 		  FROM outbox
@@ -429,6 +434,7 @@ func (s *Store) VerifyInvariants(ctx context.Context) (InvariantReport, error) {
 			   FROM account_heads h
 			   LEFT JOIN (
 				SELECT account_id,
+				       COUNT(*) AS cnt,
 				       COALESCE(MAX(account_seq), 0) AS max_seq,
 				       COALESCE(SUM(amount_minor) FILTER (WHERE bucket = 'available'), 0) AS avail,
 				       COALESCE(SUM(amount_minor) FILTER (WHERE bucket = 'held'), 0) AS held
@@ -436,6 +442,7 @@ func (s *Store) VerifyInvariants(ctx context.Context) (InvariantReport, error) {
 				 GROUP BY account_id
 			   ) p ON p.account_id = h.account_id
 			  WHERE h.last_seq <> COALESCE(p.max_seq, 0)
+			     OR h.last_seq <> COALESCE(p.cnt, 0)
 			     OR h.available_minor <> COALESCE(p.avail, 0)
 			     OR h.held_minor <> COALESCE(p.held, 0)),
 			(SELECT COUNT(*)
@@ -484,7 +491,10 @@ func retryLoop(ctx context.Context, maxRetries int, baseDelay time.Duration, fn 
 		if attempt == maxRetries-1 {
 			break
 		}
-		timer := time.NewTimer(baseDelay * time.Duration(attempt+1))
+		maxWait := baseDelay * time.Duration(attempt+1)
+		// Full jitter in [maxWait/2, maxWait] to break lockstep retries on hot accounts.
+		jitter := maxWait/2 + time.Duration(rand.Int64N(int64(maxWait/2)+1)) //nolint:gosec // backoff jitter is not security-sensitive
+		timer := time.NewTimer(jitter)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -523,12 +533,42 @@ func validateJournalInput(in JournalInput) error {
 		if p.AccountID == uuid.Nil || p.AmountMinor == 0 || !p.Bucket.Valid() {
 			return fmt.Errorf("%w: posting requires account_id, non-zero amount_minor and valid bucket", ErrInvalidInput)
 		}
-		sum += p.AmountMinor
+		var ok bool
+		sum, ok = checkedAdd(sum, p.AmountMinor)
+		if !ok {
+			return fmt.Errorf("%w: journal sum overflows int64", ErrInvalidInput)
+		}
 	}
 	if sum != 0 {
 		return fmt.Errorf("%w: sum=%d", ErrUnbalancedJournal, sum)
 	}
+	for _, ev := range in.Outbox {
+		if strings.TrimSpace(ev.AggregateType) == "" || strings.TrimSpace(ev.AggregateID) == "" || strings.TrimSpace(ev.EventType) == "" {
+			return fmt.Errorf("%w: outbox event requires aggregate_type, aggregate_id and event_type", ErrInvalidInput)
+		}
+		if len(ev.Payload) > 0 && !json.Valid(ev.Payload) {
+			return fmt.Errorf("%w: outbox payload must be valid JSON", ErrInvalidInput)
+		}
+	}
 	return nil
+}
+
+func checkedAdd(a, b int64) (int64, bool) {
+	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func clampLimit(limit int) int {
+	switch {
+	case limit <= 0:
+		return 50
+	case limit > 500:
+		return 500
+	default:
+		return limit
+	}
 }
 
 type accountDelta struct {
@@ -567,10 +607,14 @@ func postJournalTx(ctx context.Context, tx pgx.Tx, in JournalInput) (Journal, er
 		d := deltas[p.AccountID]
 		d.newSeq++
 		seqs[i] = d.newSeq
+		var ok bool
 		if p.Bucket == BucketAvailable {
-			d.newAvail += p.AmountMinor
+			d.newAvail, ok = checkedAdd(d.newAvail, p.AmountMinor)
 		} else {
-			d.newHeld += p.AmountMinor
+			d.newHeld, ok = checkedAdd(d.newHeld, p.AmountMinor)
+		}
+		if !ok {
+			return Journal{}, fmt.Errorf("%w: balance overflows int64", ErrInvalidInput)
 		}
 	}
 
@@ -663,9 +707,6 @@ func loadAccountHeadsTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uu
 }
 
 func insertOutboxTx(ctx context.Context, tx pgx.Tx, ev OutboxEvent) error {
-	if strings.TrimSpace(ev.AggregateType) == "" || strings.TrimSpace(ev.AggregateID) == "" || strings.TrimSpace(ev.EventType) == "" {
-		return fmt.Errorf("%w: outbox event requires aggregate_type, aggregate_id and event_type", ErrInvalidInput)
-	}
 	id := ev.ID
 	if id == uuid.Nil {
 		id = uuid.New()
@@ -685,7 +726,7 @@ func uniqueSortedAccountIDs(postings []PostingInput) []uuid.UUID {
 	for _, p := range postings {
 		ids = append(ids, p.AccountID)
 	}
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return cmp.Compare(a.String(), b.String()) })
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	return slices.Compact(ids)
 }
 

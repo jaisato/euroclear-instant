@@ -195,6 +195,41 @@ func TestJournalValidationAndLiquidity(t *testing.T) {
 			},
 			wantErr: ledger.ErrInvalidInput,
 		},
+		"invalid outbox JSON rejected": {
+			in: ledger.JournalInput{
+				Reference: "bad-json",
+				Postings: []ledger.PostingInput{
+					{AccountID: alice.ID, AmountMinor: -100, Bucket: ledger.BucketAvailable},
+					{AccountID: bob.ID, AmountMinor: 100, Bucket: ledger.BucketAvailable},
+				},
+				Outbox: []ledger.OutboxEvent{{
+					AggregateType: "payment", AggregateID: "1", EventType: "Test", Payload: json.RawMessage(`{not-json`),
+				}},
+			},
+			wantErr: ledger.ErrInvalidInput,
+		},
+		"int64 sum overflow rejected": {
+			in: ledger.JournalInput{
+				Reference: "overflow-sum",
+				Postings: []ledger.PostingInput{
+					{AccountID: alice.ID, AmountMinor: -5_000_000_000_000_000_000, Bucket: ledger.BucketAvailable},
+					{AccountID: alice.ID, AmountMinor: -5_000_000_000_000_000_000, Bucket: ledger.BucketAvailable},
+					{AccountID: bob.ID, AmountMinor: 5_000_000_000_000_000_000, Bucket: ledger.BucketAvailable},
+					{AccountID: bob.ID, AmountMinor: 5_000_000_000_000_000_000, Bucket: ledger.BucketAvailable},
+				},
+			},
+			wantErr: ledger.ErrInvalidInput,
+		},
+		"int64 balance overflow rejected": {
+			in: ledger.JournalInput{
+				Reference: "overflow-bal",
+				Postings: []ledger.PostingInput{
+					{AccountID: bob.ID, AmountMinor: -9_223_372_036_854_775_800, Bucket: ledger.BucketAvailable},
+					{AccountID: alice.ID, AmountMinor: 9_223_372_036_854_775_800, Bucket: ledger.BucketAvailable},
+				},
+			},
+			wantErr: ledger.ErrInvalidInput,
+		},
 	}
 
 	for name, tc := range tests {
@@ -298,10 +333,35 @@ func TestHoldSettleAndReleaseLifecycle(t *testing.T) {
 		t.Fatalf("final heads alice=%+v bob=%+v", aliceHead, bobHead)
 	}
 
-	// Check postings listing and outbox ordering (4 events: Reserved, Settled, Reserved, Reverted).
+	// Check postings listing, descending seq order, pagination and outbox ordering.
 	postings, err := store.ListPostings(ctx, alice.ID, 0, -1)
 	if err != nil || len(postings) != 8 {
 		t.Fatalf("alice postings = %d (%v)", len(postings), err)
+	}
+	for i := 1; i < len(postings); i++ {
+		if postings[i-1].AccountSeq <= postings[i].AccountSeq {
+			t.Fatalf("postings not descending: seq[%d]=%d seq[%d]=%d", i-1, postings[i-1].AccountSeq, i, postings[i].AccountSeq)
+		}
+	}
+	page, err := store.ListPostings(ctx, alice.ID, 3, 2)
+	if err != nil || len(page) != 3 || page[0].AccountSeq != postings[2].AccountSeq {
+		t.Fatalf("paginated postings = %+v (%v)", page, err)
+	}
+	// Invalid JSON payload rejected on CreateHold / SettleHold / ReleaseHold.
+	if _, err := store.CreateHold(ctx, ledger.CreateHoldParams{
+		PaymentID: uuid.New(), AccountID: alice.ID, AmountMinor: 10, Payload: json.RawMessage(`{bad`),
+	}); !errors.Is(err, ledger.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on bad hold JSON, got %v", err)
+	}
+	if _, err := store.SettleHold(ctx, ledger.SettleHoldParams{
+		PaymentID: uuid.New(), CreditorAccountID: bob.ID, Payload: json.RawMessage(`{bad`),
+	}); !errors.Is(err, ledger.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on bad settle JSON, got %v", err)
+	}
+	if _, err := store.ReleaseHold(ctx, ledger.ReleaseHoldParams{
+		PaymentID: uuid.New(), Payload: json.RawMessage(`{bad`),
+	}); !errors.Is(err, ledger.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on bad release JSON, got %v", err)
 	}
 	events, err := store.ListOutbox(ctx, 10)
 	if err != nil || len(events) != 4 {
@@ -368,6 +428,18 @@ func TestDatabaseTriggersEnforceImmutabilityAndZeroSum(t *testing.T) {
 	_, _ = tx2.Exec(ctx, `INSERT INTO postings (journal_id, account_id, account_seq, amount_minor, bucket) VALUES ($1, $2, 99, -400, 'available')`, jID2, alice.ID)
 	if err := tx2.Commit(ctx); err == nil {
 		t.Fatal("unbalanced two-posting journal must fail at COMMIT")
+	}
+
+	// 3b. Direct SQL insert of a 0-posting journal must fail at COMMIT (trg_journals_balanced).
+	tx0, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx0: %v", err)
+	}
+	if _, err := tx0.Exec(ctx, `INSERT INTO journals (id, reference, description) VALUES ($1, 'sql-empty', 'test')`, uuid.New()); err != nil {
+		t.Fatalf("insert empty journal: %v", err)
+	}
+	if err := tx0.Commit(ctx); err == nil {
+		t.Fatal("0-posting journal must fail at COMMIT")
 	}
 
 	// 4. VerifyInvariants detects direct tampering of account_heads.
@@ -458,6 +530,112 @@ func TestOptimisticConcurrencyRetryAndHoldRace(t *testing.T) {
 	resWG.Wait()
 	if winners.Load() != 1 || alreadyResolved.Load() != 1 {
 		t.Fatalf("race winners=%d alreadyResolved=%d", winners.Load(), alreadyResolved.Load())
+	}
+
+	// Double SettleHold with a second active hold present: loser must get
+	// ErrHoldAlreadyResolved (never ErrDuplicateReference or ErrInsufficientFunds).
+	otherHold := uuid.New()
+	if _, err := store.CreateHold(ctx, ledger.CreateHoldParams{
+		PaymentID: otherHold, AccountID: alice.ID, AmountMinor: 5_000,
+	}); err != nil {
+		t.Fatalf("CreateHold other: %v", err)
+	}
+	payDouble := uuid.New()
+	if _, err := store.CreateHold(ctx, ledger.CreateHoldParams{
+		PaymentID: payDouble, AccountID: alice.ID, AmountMinor: 5_000,
+	}); err != nil {
+		t.Fatalf("CreateHold double: %v", err)
+	}
+	var dblWG sync.WaitGroup
+	var dblWin, dblDup atomic.Int64
+	for range 2 {
+		dblWG.Add(1)
+		go func() {
+			defer dblWG.Done()
+			_, err := store.SettleHold(ctx, ledger.SettleHoldParams{PaymentID: payDouble, CreditorAccountID: bob.ID})
+			switch {
+			case err == nil:
+				dblWin.Add(1)
+			case errors.Is(err, ledger.ErrHoldAlreadyResolved):
+				dblDup.Add(1)
+			default:
+				t.Errorf("unexpected double settle err: %v", err)
+			}
+		}()
+	}
+	dblWG.Wait()
+	if dblWin.Load() != 1 || dblDup.Load() != 1 {
+		t.Fatalf("double settle win=%d dup=%d", dblWin.Load(), dblDup.Load())
+	}
+
+	// Bidirectional Alice <-> Bob concurrent transfers must never deadlock.
+	var biWG sync.WaitGroup
+	biErrs := make(chan error, 20)
+	for i := range 10 {
+		biWG.Add(2)
+		go func(idx int) {
+			defer biWG.Done()
+			_, err := store.PostJournal(ctx, ledger.JournalInput{
+				Reference: fmt.Sprintf("a2b:%d", idx), Description: "a->b",
+				Postings: []ledger.PostingInput{
+					{AccountID: alice.ID, AmountMinor: -100, Bucket: ledger.BucketAvailable},
+					{AccountID: bob.ID, AmountMinor: 100, Bucket: ledger.BucketAvailable},
+				},
+			})
+			if err != nil {
+				biErrs <- err
+			}
+		}(i)
+		go func(idx int) {
+			defer biWG.Done()
+			_, err := store.PostJournal(ctx, ledger.JournalInput{
+				Reference: fmt.Sprintf("b2a:%d", idx), Description: "b->a",
+				Postings: []ledger.PostingInput{
+					{AccountID: bob.ID, AmountMinor: -100, Bucket: ledger.BucketAvailable},
+					{AccountID: alice.ID, AmountMinor: 100, Bucket: ledger.BucketAvailable},
+				},
+			})
+			if err != nil {
+				biErrs <- err
+			}
+		}(i)
+	}
+	biWG.Wait()
+	close(biErrs)
+	for err := range biErrs {
+		t.Errorf("bidirectional transfer failed: %v", err)
+	}
+
+	// Concurrent overdraft race: Bob tries 10 concurrent debits of 100 EUR
+	// (only ~2-3 can succeed), balance must stay >= 0.
+	_, bobBefore, _ := store.GetAccount(ctx, bob.ID)
+	expectedWins := bobBefore.AvailableMinor / 10_000
+	var odWG sync.WaitGroup
+	var odWins, odDeclines atomic.Int64
+	for i := range 10 {
+		odWG.Add(1)
+		go func(idx int) {
+			defer odWG.Done()
+			_, err := store.PostJournal(ctx, ledger.JournalInput{
+				Reference: fmt.Sprintf("od:%d", idx), Description: "overdraft race",
+				Postings: []ledger.PostingInput{
+					{AccountID: bob.ID, AmountMinor: -10_000, Bucket: ledger.BucketAvailable},
+					{AccountID: alice.ID, AmountMinor: 10_000, Bucket: ledger.BucketAvailable},
+				},
+			})
+			switch {
+			case err == nil:
+				odWins.Add(1)
+			case errors.Is(err, ledger.ErrInsufficientFunds):
+				odDeclines.Add(1)
+			default:
+				t.Errorf("unexpected overdraft err: %v", err)
+			}
+		}(i)
+	}
+	odWG.Wait()
+	if odWins.Load() != expectedWins || odWins.Load()+odDeclines.Load() != 10 {
+		t.Fatalf("overdraft race wins=%d (want %d) declines=%d", odWins.Load(), expectedWins, odDeclines.Load())
 	}
 
 	report, err := store.VerifyInvariants(ctx)

@@ -64,4 +64,13 @@ func TestRetryLoopExhaustionAndCancellation(t *testing.T) {
 	if got := string(defaultJSON(nil)); got != `{}` {
 		t.Fatalf("got %q", got)
 	}
+	if clampLimit(0) != 50 || clampLimit(10) != 10 || clampLimit(999) != 500 {
+		t.Fatalf("unexpected clampLimit results")
+	}
+	if _, ok := checkedAdd(1<<62, 1<<62); ok {
+		t.Fatal("positive overflow must be detected")
+	}
+	if _, ok := checkedAdd(-(1 << 62), -(1<<62)-1); ok {
+		t.Fatal("negative overflow must be detected")
+	}
 }

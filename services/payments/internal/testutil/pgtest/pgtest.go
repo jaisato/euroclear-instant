@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -112,11 +113,11 @@ func (i *Instance) NewDatabase(t *testing.T, migrate bool) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 
-	admin, err := pgxpool.New(ctx, i.adminDSN)
+	admin, err := pgx.Connect(ctx, i.adminDSN)
 	if err != nil {
 		t.Fatalf("pgtest: connect admin: %v", err)
 	}
-	defer admin.Close()
+	defer func() { _ = admin.Close(ctx) }()
 
 	dbName := "test_" + uuid.NewString()[:8] + "_" + uuid.NewString()[9:13]
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+dbName); err != nil {
@@ -131,9 +132,9 @@ func (i *Instance) NewDatabase(t *testing.T, migrate bool) *pgxpool.Pool {
 		pool.Close()
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if a, aErr := pgxpool.New(cleanupCtx, i.adminDSN); aErr == nil {
+		if a, aErr := pgx.Connect(cleanupCtx, i.adminDSN); aErr == nil {
 			_, _ = a.Exec(cleanupCtx, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
-			a.Close()
+			_ = a.Close(cleanupCtx)
 		}
 	})
 
