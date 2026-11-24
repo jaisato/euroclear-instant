@@ -28,7 +28,7 @@ services:
   postgres:
     <<: *restart
     profiles: [infra]
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres-local}
@@ -70,7 +70,7 @@ services:
   redpanda:
     <<: *restart
     profiles: [infra]
-    image: redpandadata/redpanda:v26.2.2
+    image: redpandadata/redpanda:v26.3.1
     command:
       - redpanda
       - start
