@@ -25,14 +25,15 @@ type Config struct {
 	ServiceName     string
 	Environment     string
 	HTTPAddr        string
+	DatabaseURL     string
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
 }
 
 // Load builds the configuration for the named service.
 //
-// Recognised variables: APP_ENV, HTTP_ADDR, SHUTDOWN_TIMEOUT (Go duration)
-// and LOG_LEVEL (debug, info, warn, error).
+// Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, SHUTDOWN_TIMEOUT
+// (Go duration) and LOG_LEVEL (debug, info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
@@ -42,6 +43,7 @@ func Load(service string, getenv Getenv) (Config, error) {
 		ServiceName:     service,
 		Environment:     valueOr(getenv("APP_ENV"), DefaultEnvironment),
 		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
+		DatabaseURL:     strings.TrimSpace(getenv("DATABASE_URL")),
 		ShutdownTimeout: DefaultShutdownTimeout,
 		LogLevel:        slog.LevelInfo,
 	}

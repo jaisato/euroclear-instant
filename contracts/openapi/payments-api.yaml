@@ -1,0 +1,289 @@
+openapi: 3.1.0
+info:
+  title: EuroClear Instant — Payments API
+  version: 0.1.0
+  description: >
+    SEPA Instant (ISO 20022) payment initiation, idempotency enforcement and
+    immutable double-entry ledger inspection API.
+servers:
+  - url: http://localhost:28080
+    description: Local WSL2 Docker Compose
+  - url: https://euroclear-instant.jasato.com/api
+    description: Production demo
+
+paths:
+  /livez:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is running
+  /readyz:
+    get:
+      summary: Readiness probe (checks PostgreSQL and runtime dependencies)
+      responses:
+        "200":
+          description: Service ready to receive traffic
+        "503":
+          description: One or more dependencies unavailable
+  /v1/info:
+    get:
+      summary: Build metadata
+      responses:
+        "200":
+          description: Service info
+
+  /v1/accounts:
+    post:
+      summary: Create a EUR ledger account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountRequest"
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: Duplicate IBAN
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+
+  /v1/payments:
+    post:
+      summary: Initiate a SEPA Instant payment and reserve debtor liquidity
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Client-generated unique key (1..128 chars) scoped per debtor account.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: traceparent
+          in: header
+          required: false
+          description: W3C Trace Context header propagated to the transactional outbox.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequest"
+      responses:
+        "201":
+          description: Payment reserved (or replayed if Idempotent-Replay header is true)
+          headers:
+            Idempotent-Replay:
+              description: Set to "true" when replaying a previously stored response.
+              schema:
+                type: string
+                enum: ["true"]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: Debtor account not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: Duplicate EndToEndId or concurrent in-flight Idempotency-Key
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: Validation error, Idempotency-Key payload mismatch, or insufficient funds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: Transient ledger contention; safe to retry with the same Idempotency-Key
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /v1/payments/{id}:
+    get:
+      summary: Get a payment by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Payment details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /v1/accounts/{id}/ledger:
+    get:
+      summary: Inspect an account balance head and immutable double-entry postings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Account metadata, verifiable balance head and postings (newest first)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountLedgerView"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+components:
+  responses:
+    Problem:
+      description: RFC 9457 Problem Details error response
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+
+  schemas:
+    CreateAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [iban, bic, holder_name]
+      properties:
+        iban: { type: string }
+        bic: { type: string }
+        holder_name: { type: string, minLength: 1, maxLength: 140 }
+
+    Account:
+      type: object
+      required: [id, iban, bic, holder_name, currency, kind, allow_negative, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        iban: { type: string }
+        bic: { type: string }
+        holder_name: { type: string }
+        currency: { type: string, const: EUR }
+        kind: { type: string, enum: [customer, settlement, suspense] }
+        allow_negative: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    CreatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [debtor_account_id, creditor_iban, creditor_bic, creditor_name, amount_minor, end_to_end_id]
+      properties:
+        debtor_account_id: { type: string, format: uuid }
+        creditor_iban: { type: string }
+        creditor_bic: { type: string }
+        creditor_name: { type: string, minLength: 1, maxLength: 140 }
+        amount_minor: { type: integer, format: int64, minimum: 1, maximum: 10000000 }
+        currency: { type: string, const: EUR, default: EUR }
+        end_to_end_id: { type: string, minLength: 1, maxLength: 35 }
+        remittance_info: { type: string, maxLength: 140 }
+
+    Payment:
+      type: object
+      required: [id, end_to_end_id, uetr, debtor_account_id, creditor_iban, creditor_bic, creditor_name, amount_minor, currency, status, hold_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        end_to_end_id: { type: string }
+        uetr: { type: string, format: uuid }
+        debtor_account_id: { type: string, format: uuid }
+        creditor_iban: { type: string }
+        creditor_bic: { type: string }
+        creditor_name: { type: string }
+        amount_minor: { type: integer, format: int64 }
+        currency: { type: string, const: EUR }
+        remittance_info: { type: string }
+        status: { type: string, enum: [reserved, settled, reverted, uncertain] }
+        hold_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AccountLedgerView:
+      type: object
+      required: [account, balance, postings]
+      properties:
+        account: { $ref: "#/components/schemas/Account" }
+        balance:
+          type: object
+          required: [last_seq, available_minor, held_minor, updated_at]
+          properties:
+            last_seq: { type: integer, format: int64 }
+            available_minor: { type: integer, format: int64 }
+            held_minor: { type: integer, format: int64 }
+            updated_at: { type: string, format: date-time }
+        postings:
+          type: array
+          items:
+            type: object
+            required: [id, journal_id, account_seq, amount_minor, bucket, created_at]
+            properties:
+              id: { type: integer, format: int64 }
+              journal_id: { type: string, format: uuid }
+              account_seq: { type: integer, format: int64 }
+              amount_minor: { type: integer, format: int64 }
+              bucket: { type: string, enum: [available, held] }
+              created_at: { type: string, format: date-time }
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }

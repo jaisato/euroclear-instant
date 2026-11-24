@@ -1,0 +1,389 @@
+// Package payments orchestrates payment initiation, SCT Inst validation,
+// idempotency enforcement and atomic liquidity reservation in the ledger.
+package payments
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+)
+
+// Sentinel errors returned by Service.
+var (
+	ErrValidation      = errors.New("payments: validation error")
+	ErrPaymentNotFound = errors.New("payments: payment not found")
+)
+
+// Status represents the lifecycle state of a SEPA Instant payment.
+type Status string
+
+// Payment lifecycle states.
+const (
+	StatusReserved  Status = "reserved"
+	StatusSettled   Status = "settled"
+	StatusReverted  Status = "reverted"
+	StatusUncertain Status = "uncertain"
+)
+
+// CreateRequest is the JSON body accepted by POST /v1/payments.
+type CreateRequest struct {
+	DebtorAccountID uuid.UUID `json:"debtor_account_id"`
+	CreditorIBAN    string    `json:"creditor_iban"`
+	CreditorBIC     string    `json:"creditor_bic"`
+	CreditorName    string    `json:"creditor_name"`
+	AmountMinor     int64     `json:"amount_minor"`
+	Currency        string    `json:"currency"`
+	EndToEndID      string    `json:"end_to_end_id"`
+	RemittanceInfo  string    `json:"remittance_info,omitempty"`
+}
+
+// Payment is the canonical representation returned by POST/GET /v1/payments.
+type Payment struct {
+	ID              uuid.UUID `json:"id"`
+	EndToEndID      string    `json:"end_to_end_id"`
+	UETR            uuid.UUID `json:"uetr"`
+	DebtorAccountID uuid.UUID `json:"debtor_account_id"`
+	CreditorIBAN    string    `json:"creditor_iban"`
+	CreditorBIC     string    `json:"creditor_bic"`
+	CreditorName    string    `json:"creditor_name"`
+	AmountMinor     int64     `json:"amount_minor"`
+	Currency        string    `json:"currency"`
+	RemittanceInfo  string    `json:"remittance_info,omitempty"`
+	Status          Status    `json:"status"`
+	HoldID          uuid.UUID `json:"hold_id"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// AccountLedgerView is returned by GET /v1/accounts/{id}/ledger.
+type AccountLedgerView struct {
+	Account  AccountView  `json:"account"`
+	Balance  BalanceView  `json:"balance"`
+	Postings []PostingDTO `json:"postings"`
+}
+
+// AccountView serialises account metadata.
+type AccountView struct {
+	ID            uuid.UUID          `json:"id"`
+	IBAN          string             `json:"iban"`
+	BIC           string             `json:"bic"`
+	HolderName    string             `json:"holder_name"`
+	Currency      string             `json:"currency"`
+	Kind          ledger.AccountKind `json:"kind"`
+	AllowNegative bool               `json:"allow_negative"`
+	CreatedAt     time.Time          `json:"created_at"`
+}
+
+// BalanceView serialises the verifiable account head.
+type BalanceView struct {
+	LastSeq        int64     `json:"last_seq"`
+	AvailableMinor int64     `json:"available_minor"`
+	HeldMinor      int64     `json:"held_minor"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// PostingDTO serialises an immutable ledger posting.
+type PostingDTO struct {
+	ID          int64         `json:"id"`
+	JournalID   uuid.UUID     `json:"journal_id"`
+	AccountSeq  int64         `json:"account_seq"`
+	AmountMinor int64         `json:"amount_minor"`
+	Bucket      ledger.Bucket `json:"bucket"`
+	CreatedAt   time.Time     `json:"created_at"`
+}
+
+// InitiateResult carries the raw JSON response and replay metadata.
+type InitiateResult struct {
+	StatusCode int
+	Body       json.RawMessage
+	Replay     bool
+}
+
+// Service coordinates payment validation, idempotency and ledger holds.
+type Service struct {
+	pool   *pgxpool.Pool
+	ledger *ledger.Store
+	idem   *idempotency.Store
+	rules  iso20022.Rules
+}
+
+// NewService constructs a Service backed by pool.
+func NewService(pool *pgxpool.Pool, ledgerStore *ledger.Store, idemStore *idempotency.Store, rules iso20022.Rules) *Service {
+	return &Service{
+		pool:   pool,
+		ledger: ledgerStore,
+		idem:   idemStore,
+		rules:  rules,
+	}
+}
+
+// CreateAccount validates IBAN/BIC and creates a EUR ledger account.
+func (s *Service) CreateAccount(ctx context.Context, p ledger.CreateAccountParams) (ledger.Account, error) {
+	if err := iso20022.ValidateIBAN(p.IBAN); err != nil {
+		return ledger.Account{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if err := iso20022.ValidateBIC(p.BIC); err != nil {
+		return ledger.Account{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if strings.TrimSpace(p.HolderName) == "" || utf8.RuneCountInString(p.HolderName) > 140 {
+		return ledger.Account{}, fmt.Errorf("%w: holder_name must be 1..140 characters", ErrValidation)
+	}
+	p.IBAN = iso20022.NormalizeIBAN(p.IBAN)
+	p.BIC = strings.ToUpper(strings.TrimSpace(p.BIC))
+	return s.ledger.CreateAccount(ctx, p)
+}
+
+// Initiate validates a SEPA Instant payment request, enforces idempotency on
+// (Idempotency-Key, EndToEndId), reserves funds on the debtor account and
+// records the payment + outbox event + idempotency completion atomically.
+func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent string, req CreateRequest) (InitiateResult, error) {
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" || len(key) > 128 {
+		return InitiateResult{}, fmt.Errorf("%w: Idempotency-Key header (1..128 chars) is required", ErrValidation)
+	}
+
+	norm, err := s.normalizeAndValidate(req)
+	if err != nil {
+		return InitiateResult{}, err
+	}
+
+	// Verify debtor exists and is not paying itself before claiming idempotency.
+	debtor, _, err := s.ledger.GetAccount(ctx, norm.DebtorAccountID)
+	if err != nil {
+		return InitiateResult{}, err
+	}
+	if debtor.IBAN == norm.CreditorIBAN {
+		return InitiateResult{}, fmt.Errorf("%w: debtor and creditor IBAN must differ", ErrValidation)
+	}
+
+	canonical, err := json.Marshal(norm)
+	if err != nil {
+		return InitiateResult{}, fmt.Errorf("payments: hash request: %w", err)
+	}
+	scope := "payment:" + norm.DebtorAccountID.String()
+	claim, err := s.idem.Claim(ctx, idempotency.ClaimParams{
+		Scope:       scope,
+		Key:         key,
+		EndToEndID:  norm.EndToEndID,
+		RequestHash: idempotency.HashRequest(canonical),
+	})
+	if err != nil {
+		return InitiateResult{}, err
+	}
+	if claim.Replay {
+		return InitiateResult{
+			StatusCode: claim.StatusCode,
+			Body:       claim.ResponseBody,
+			Replay:     true,
+		}, nil
+	}
+
+	var respBody json.RawMessage
+	err = s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		paymentID := uuid.New()
+		uetr := uuid.New()
+
+		eventPayload, err := json.Marshal(map[string]any{
+			"payment_id":        paymentID,
+			"uetr":              uetr,
+			"end_to_end_id":     norm.EndToEndID,
+			"debtor_account_id": norm.DebtorAccountID,
+			"creditor_iban":     norm.CreditorIBAN,
+			"creditor_bic":      norm.CreditorBIC,
+			"amount_minor":      norm.AmountMinor,
+			"currency":          iso20022.CurrencyEUR,
+		})
+		if err != nil {
+			return fmt.Errorf("payments: marshal event: %w", err)
+		}
+
+		hold, err := ledger.CreateHoldTx(ctx, tx, ledger.CreateHoldParams{
+			PaymentID:   paymentID,
+			AccountID:   norm.DebtorAccountID,
+			AmountMinor: norm.AmountMinor,
+			Description: "SEPA Instant hold " + norm.EndToEndID,
+			TraceParent: traceParent,
+			Payload:     eventPayload,
+		})
+		if err != nil {
+			return err
+		}
+
+		var pay Payment
+		err = tx.QueryRow(ctx, `
+			INSERT INTO payments (
+				id, end_to_end_id, uetr, debtor_account_id,
+				creditor_iban, creditor_bic, creditor_name,
+				amount_minor, currency, remittance_info, status, hold_id
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'EUR', $9, 'reserved', $10)
+			RETURNING id, end_to_end_id, uetr, debtor_account_id,
+			          creditor_iban, creditor_bic, creditor_name,
+			          amount_minor, currency, remittance_info, status, hold_id,
+			          created_at, updated_at
+		`, paymentID, norm.EndToEndID, uetr, norm.DebtorAccountID,
+			norm.CreditorIBAN, norm.CreditorBIC, norm.CreditorName,
+			norm.AmountMinor, norm.RemittanceInfo, hold.ID).Scan(
+			&pay.ID, &pay.EndToEndID, &pay.UETR, &pay.DebtorAccountID,
+			&pay.CreditorIBAN, &pay.CreditorBIC, &pay.CreditorName,
+			&pay.AmountMinor, &pay.Currency, &pay.RemittanceInfo, &pay.Status, &pay.HoldID,
+			&pay.CreatedAt, &pay.UpdatedAt,
+		)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payments_debtor_account_id_end_to_end_id_key" {
+				return fmt.Errorf("%w: %s", idempotency.ErrDuplicateEndToEndID, norm.EndToEndID)
+			}
+			return fmt.Errorf("payments: insert payment: %w", err)
+		}
+
+		body, err := json.Marshal(pay)
+		if err != nil {
+			return fmt.Errorf("payments: marshal response: %w", err)
+		}
+		if err := idempotency.CompleteTx(ctx, tx, scope, key, 201, body, &pay.ID); err != nil {
+			return err
+		}
+		respBody = body
+		return nil
+	})
+	if err != nil {
+		// Release the incomplete idempotency reservation so a corrected retry can proceed.
+		_ = s.idem.Abort(context.WithoutCancel(ctx), scope, key)
+		return InitiateResult{}, err
+	}
+
+	return InitiateResult{
+		StatusCode: 201,
+		Body:       respBody,
+		Replay:     false,
+	}, nil
+}
+
+// GetPayment loads a single payment by ID.
+func (s *Service) GetPayment(ctx context.Context, id uuid.UUID) (Payment, error) {
+	var pay Payment
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, end_to_end_id, uetr, debtor_account_id,
+		       creditor_iban, creditor_bic, creditor_name,
+		       amount_minor, currency, remittance_info, status, hold_id,
+		       created_at, updated_at
+		  FROM payments
+		 WHERE id = $1
+	`, id).Scan(
+		&pay.ID, &pay.EndToEndID, &pay.UETR, &pay.DebtorAccountID,
+		&pay.CreditorIBAN, &pay.CreditorBIC, &pay.CreditorName,
+		&pay.AmountMinor, &pay.Currency, &pay.RemittanceInfo, &pay.Status, &pay.HoldID,
+		&pay.CreatedAt, &pay.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Payment{}, ErrPaymentNotFound
+	}
+	if err != nil {
+		return Payment{}, fmt.Errorf("payments: get payment: %w", err)
+	}
+	return pay, nil
+}
+
+// GetAccountLedger returns the account, its current head balance and paginated postings.
+func (s *Service) GetAccountLedger(ctx context.Context, accountID uuid.UUID, limit, offset int) (AccountLedgerView, error) {
+	acc, head, err := s.ledger.GetAccount(ctx, accountID)
+	if err != nil {
+		return AccountLedgerView{}, err
+	}
+	postings, err := s.ledger.ListPostings(ctx, accountID, limit, offset)
+	if err != nil {
+		return AccountLedgerView{}, err
+	}
+	dtos := make([]PostingDTO, len(postings))
+	for i, p := range postings {
+		dtos[i] = PostingDTO{
+			ID:          p.ID,
+			JournalID:   p.JournalID,
+			AccountSeq:  p.AccountSeq,
+			AmountMinor: p.AmountMinor,
+			Bucket:      p.Bucket,
+			CreatedAt:   p.CreatedAt,
+		}
+	}
+	return AccountLedgerView{
+		Account: AccountView{
+			ID:            acc.ID,
+			IBAN:          acc.IBAN,
+			BIC:           acc.BIC,
+			HolderName:    acc.HolderName,
+			Currency:      acc.Currency,
+			Kind:          acc.Kind,
+			AllowNegative: acc.AllowNegative,
+			CreatedAt:     acc.CreatedAt,
+		},
+		Balance: BalanceView{
+			LastSeq:        head.LastSeq,
+			AvailableMinor: head.AvailableMinor,
+			HeldMinor:      head.HeldMinor,
+			UpdatedAt:      head.UpdatedAt,
+		},
+		Postings: dtos,
+	}, nil
+}
+
+func (s *Service) normalizeAndValidate(req CreateRequest) (CreateRequest, error) {
+	if req.DebtorAccountID == uuid.Nil {
+		return CreateRequest{}, fmt.Errorf("%w: debtor_account_id is required", ErrValidation)
+	}
+	norm := CreateRequest{
+		DebtorAccountID: req.DebtorAccountID,
+		CreditorIBAN:    iso20022.NormalizeIBAN(req.CreditorIBAN),
+		CreditorBIC:     strings.ToUpper(strings.TrimSpace(req.CreditorBIC)),
+		CreditorName:    strings.TrimSpace(req.CreditorName),
+		AmountMinor:     req.AmountMinor,
+		Currency:        strings.ToUpper(strings.TrimSpace(req.Currency)),
+		EndToEndID:      strings.TrimSpace(req.EndToEndID),
+		RemittanceInfo:  strings.TrimSpace(req.RemittanceInfo),
+	}
+	if norm.Currency == "" {
+		norm.Currency = iso20022.CurrencyEUR
+	}
+	if norm.Currency != iso20022.CurrencyEUR {
+		return CreateRequest{}, fmt.Errorf("%w: only EUR is supported by SEPA Instant", ErrValidation)
+	}
+	minAmt := s.rules.MinAmountMinor
+	if minAmt <= 0 {
+		minAmt = 1
+	}
+	if norm.AmountMinor < minAmt {
+		return CreateRequest{}, fmt.Errorf("%w: amount_minor must be >= %d", ErrValidation, minAmt)
+	}
+	if s.rules.MaxAmountMinor > 0 && norm.AmountMinor > s.rules.MaxAmountMinor {
+		return CreateRequest{}, fmt.Errorf("%w: amount_minor exceeds scheme limit (%d)", ErrValidation, s.rules.MaxAmountMinor)
+	}
+	if err := iso20022.ValidateIBAN(norm.CreditorIBAN); err != nil {
+		return CreateRequest{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if err := iso20022.ValidateBIC(norm.CreditorBIC); err != nil {
+		return CreateRequest{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if norm.CreditorName == "" || utf8.RuneCountInString(norm.CreditorName) > 140 {
+		return CreateRequest{}, fmt.Errorf("%w: creditor_name must be 1..140 characters", ErrValidation)
+	}
+	if err := iso20022.ValidateEndToEndID(norm.EndToEndID); err != nil {
+		return CreateRequest{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if utf8.RuneCountInString(norm.RemittanceInfo) > 140 {
+		return CreateRequest{}, fmt.Errorf("%w: remittance_info exceeds 140 characters", ErrValidation)
+	}
+	return norm, nil
+}

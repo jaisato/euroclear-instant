@@ -31,12 +31,12 @@ func TestUpAndDownAreIdempotent(t *testing.T) {
 		SELECT COUNT(*)
 		  FROM information_schema.tables
 		 WHERE table_schema = 'public'
-		   AND table_name IN ('accounts','account_heads','journals','postings','holds','outbox','idempotency_keys')
+		   AND table_name IN ('accounts','account_heads','journals','postings','holds','outbox','idempotency_keys','payments')
 	`).Scan(&count); err != nil {
 		t.Fatalf("query tables: %v", err)
 	}
-	if count != 7 {
-		t.Fatalf("expected 7 ledger tables, got %d", count)
+	if count != 8 {
+		t.Fatalf("expected 8 tables, got %d", count)
 	}
 
 	if err := migrations.DownTo(ctx, pool, 0); err != nil {

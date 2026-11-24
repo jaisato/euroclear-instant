@@ -35,6 +35,7 @@ func TestLoadOverrides(t *testing.T) {
 	cfg, err := config.Load("payments-api", env(map[string]string{
 		"APP_ENV":          "production",
 		"HTTP_ADDR":        " 127.0.0.1:9000 ",
+		"DATABASE_URL":     " postgres://ledger:pw@db:5432/ledger ",
 		"SHUTDOWN_TIMEOUT": "3s",
 		"LOG_LEVEL":        "debug",
 	}))
@@ -42,8 +43,8 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" {
-		t.Fatalf("unexpected env/addr: %+v", cfg)
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" {
+		t.Fatalf("unexpected env/addr/db: %+v", cfg)
 	}
 	if cfg.ShutdownTimeout != 3*time.Second {
 		t.Fatalf("shutdown timeout = %v", cfg.ShutdownTimeout)
