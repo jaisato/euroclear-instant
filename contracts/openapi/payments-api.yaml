@@ -133,6 +133,12 @@ paths:
                 $ref: "#/components/schemas/Payment"
         "400":
           $ref: "#/components/responses/Problem"
+        "403":
+          description: Payment blocked by EU sanctions pre-screening (no liquidity reserved)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "404":
           description: Debtor account not found
           content:
@@ -154,7 +160,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "503":
-          description: Transient ledger contention; safe to retry with the same Idempotency-Key
+          description: Transient ledger contention (concurrency_conflict) or sanctions directory unavailable (sanctions_unavailable); safe to retry with the same Idempotency-Key
           content:
             application/problem+json:
               schema:

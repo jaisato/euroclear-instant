@@ -19,12 +19,15 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 )
 
 // Sentinel errors returned by Service.
 var (
-	ErrValidation      = errors.New("payments: validation error")
-	ErrPaymentNotFound = errors.New("payments: payment not found")
+	ErrValidation           = errors.New("payments: validation error")
+	ErrPaymentNotFound      = errors.New("payments: payment not found")
+	ErrSanctionsBlocked     = errors.New("payments: blocked by EU sanctions pre-screening")
+	ErrSanctionsUnavailable = errors.New("payments: sanctions directory unavailable")
 )
 
 // Status represents the lifecycle state of a SEPA Instant payment.
@@ -112,12 +115,13 @@ type InitiateResult struct {
 	Replay     bool
 }
 
-// Service coordinates payment validation, idempotency and ledger holds.
+// Service coordinates payment validation, idempotency, sanctions checks and ledger holds.
 type Service struct {
-	pool   *pgxpool.Pool
-	ledger *ledger.Store
-	idem   *idempotency.Store
-	rules  iso20022.Rules
+	pool      *pgxpool.Pool
+	ledger    *ledger.Store
+	idem      *idempotency.Store
+	rules     iso20022.Rules
+	sanctions sanctions.Checker
 }
 
 // NewService constructs a Service backed by pool.
@@ -128,6 +132,13 @@ func NewService(pool *pgxpool.Pool, ledgerStore *ledger.Store, idemStore *idempo
 		idem:   idemStore,
 		rules:  rules,
 	}
+}
+
+// WithSanctions attaches an optional pre-screened sanctions directory checker
+// invoked on debtor and creditor IBANs before liquidity is reserved.
+func (s *Service) WithSanctions(checker sanctions.Checker) *Service {
+	s.sanctions = checker
+	return s
 }
 
 // CreateAccount validates IBAN/BIC and creates a EUR ledger account.
@@ -167,6 +178,10 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 	}
 	if debtor.IBAN == norm.CreditorIBAN {
 		return InitiateResult{}, fmt.Errorf("%w: debtor and creditor IBAN must differ", ErrValidation)
+	}
+
+	if err := s.checkSanctions(ctx, debtor.IBAN, norm.CreditorIBAN); err != nil {
+		return InitiateResult{}, err
 	}
 
 	canonical, err := json.Marshal(norm)
@@ -386,4 +401,39 @@ func (s *Service) normalizeAndValidate(req CreateRequest) (CreateRequest, error)
 		return CreateRequest{}, fmt.Errorf("%w: remittance_info exceeds 140 characters", ErrValidation)
 	}
 	return norm, nil
+}
+
+func (s *Service) checkSanctions(ctx context.Context, debtorIBAN, creditorIBAN string) error {
+	if s.sanctions == nil {
+		return nil
+	}
+	// Debtor is always an internal ledger customer: under Regulation (EU)
+	// 2024/886 Art. 5d it must be present in the pre-screened directory (fail
+	// closed if newly onboarded or if Redis keys expired/flushed).
+	debtorRes, err := s.sanctions.CheckIBAN(ctx, debtorIBAN)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %w", ErrSanctionsUnavailable, err)
+	}
+	if !debtorRes.Hit {
+		return fmt.Errorf("%w: debtor account not pre-screened", ErrSanctionsUnavailable)
+	}
+	if debtorRes.Decision == sanctions.DecisionBlocked {
+		return fmt.Errorf("%w: %s", ErrSanctionsBlocked, debtorRes.MatchedEntryID)
+	}
+
+	// External creditor IBANs may not be in our customer portfolio (Hit=false -> CLEAR).
+	credRes, err := s.sanctions.CheckIBAN(ctx, creditorIBAN)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %w", ErrSanctionsUnavailable, err)
+	}
+	if credRes.Decision == sanctions.DecisionBlocked {
+		return fmt.Errorf("%w: %s", ErrSanctionsBlocked, credRes.MatchedEntryID)
+	}
+	return nil
 }

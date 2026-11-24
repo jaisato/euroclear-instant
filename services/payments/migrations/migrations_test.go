@@ -31,12 +31,16 @@ func TestUpAndDownAreIdempotent(t *testing.T) {
 		SELECT COUNT(*)
 		  FROM information_schema.tables
 		 WHERE table_schema = 'public'
-		   AND table_name IN ('accounts','account_heads','journals','postings','holds','outbox','idempotency_keys','payments')
+		   AND table_name IN (
+		       'accounts','account_heads','journals','postings',
+		       'holds','outbox','idempotency_keys','payments',
+		       'sanctions_runs','sanctions_audit'
+		   )
 	`).Scan(&count); err != nil {
 		t.Fatalf("query tables: %v", err)
 	}
-	if count != 8 {
-		t.Fatalf("expected 8 tables, got %d", count)
+	if count != 10 {
+		t.Fatalf("expected 10 tables, got %d", count)
 	}
 
 	if err := migrations.DownTo(ctx, pool, 0); err != nil {
@@ -44,6 +48,24 @@ func TestUpAndDownAreIdempotent(t *testing.T) {
 	}
 	if err := migrations.Up(ctx, pool); err != nil {
 		t.Fatalf("re-apply Up after DownTo(0): %v", err)
+	}
+
+	// Verify sanctions_audit append-only immutability trigger.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO accounts (id, iban, bic, holder_name, kind)
+		VALUES ('00000000-0000-0000-0000-000000000001', 'ES7921000813610123456789', 'CAIXESBBXXX', 'Alice', 'customer');
+		INSERT INTO sanctions_runs (id, source_uri, source_sha256, entries_count, accounts_screened, hits_count, status)
+		VALUES ('00000000-0000-0000-0000-000000000002', 'embedded://sample', repeat('a', 64), 1, 1, 0, 'completed');
+		INSERT INTO sanctions_audit (run_id, account_id, iban_hash, decision, score)
+		VALUES ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', repeat('b', 64), 'clear', 0.0);
+	`); err != nil {
+		t.Fatalf("seed sanctions audit: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE sanctions_audit SET decision = 'blocked'`); err == nil {
+		t.Fatal("expected UPDATE on sanctions_audit to be blocked by immutability trigger")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM sanctions_audit`); err == nil {
+		t.Fatal("expected DELETE on sanctions_audit to be blocked by immutability trigger")
 	}
 }
 

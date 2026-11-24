@@ -37,6 +37,7 @@ func TestLoadOverrides(t *testing.T) {
 		"APP_ENV":          "production",
 		"HTTP_ADDR":        " 127.0.0.1:9000 ",
 		"DATABASE_URL":     " postgres://ledger:pw@db:5432/ledger ",
+		"REDIS_URL":        " redis://redis:6379/0 ",
 		"VOP_SERVICE_URL":  " http://vop-service:8081 ",
 		"VOP_TIMEOUT":      "450ms",
 		"SHUTDOWN_TIMEOUT": "3s",
@@ -46,8 +47,8 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.VOPServiceURL != "http://vop-service:8081" {
-		t.Fatalf("unexpected env/addr/db/vop: %+v", cfg)
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" {
+		t.Fatalf("unexpected env/addr/db/redis/vop: %+v", cfg)
 	}
 	if cfg.VOPTimeout != 450*time.Millisecond {
 		t.Fatalf("vop timeout = %v", cfg.VOPTimeout)
@@ -72,6 +73,7 @@ func TestLoadErrors(t *testing.T) {
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
 		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
+		"invalid redis url scheme":  {service: "svc", vars: map[string]string{"REDIS_URL": "http://redis:6379"}, wantErr: "invalid REDIS_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},
 		"negative timeout rejected": {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "-1s"}, wantErr: "positive duration"},
 	}
