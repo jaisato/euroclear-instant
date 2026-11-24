@@ -15,6 +15,7 @@ const (
 	DefaultEnvironment     = "local"
 	DefaultHTTPAddr        = ":8080"
 	DefaultShutdownTimeout = 15 * time.Second
+	DefaultVOPTimeout      = 800 * time.Millisecond
 )
 
 // Getenv abstracts os.Getenv so configuration loading is deterministic in tests.
@@ -26,14 +27,17 @@ type Config struct {
 	Environment     string
 	HTTPAddr        string
 	DatabaseURL     string
+	VOPServiceURL   string
+	VOPTimeout      time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
 }
 
 // Load builds the configuration for the named service.
 //
-// Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, SHUTDOWN_TIMEOUT
-// (Go duration) and LOG_LEVEL (debug, info, warn, error).
+// Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, VOP_SERVICE_URL,
+// VOP_TIMEOUT, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug, info,
+// warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
@@ -44,8 +48,18 @@ func Load(service string, getenv Getenv) (Config, error) {
 		Environment:     valueOr(getenv("APP_ENV"), DefaultEnvironment),
 		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
 		DatabaseURL:     strings.TrimSpace(getenv("DATABASE_URL")),
+		VOPServiceURL:   strings.TrimSpace(getenv("VOP_SERVICE_URL")),
+		VOPTimeout:      DefaultVOPTimeout,
 		ShutdownTimeout: DefaultShutdownTimeout,
 		LogLevel:        slog.LevelInfo,
+	}
+
+	if raw := strings.TrimSpace(getenv("VOP_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("config: invalid VOP_TIMEOUT %q: must be a positive duration", raw)
+		}
+		cfg.VOPTimeout = d
 	}
 
 	if raw := strings.TrimSpace(getenv("SHUTDOWN_TIMEOUT")); raw != "" {

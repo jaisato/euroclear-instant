@@ -1,6 +1,10 @@
 //! Runtime configuration loaded from environment variables.
 
-use std::{net::SocketAddr, time::Duration};
+use crate::circuit_breaker::{
+    CircuitBreakerConfig, DEFAULT_CALL_TIMEOUT, DEFAULT_FAILURE_THRESHOLD,
+    DEFAULT_HALF_OPEN_MAX_PROBES, DEFAULT_OPEN_COOLDOWN,
+};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 /// Default listen address for the VoP service.
 pub const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8081";
@@ -19,6 +23,11 @@ pub struct Config {
     pub environment: String,
     /// Graceful shutdown deadline (`SHUTDOWN_TIMEOUT`, e.g. `15s`, `500ms`).
     pub shutdown_timeout: Duration,
+    /// Optional path to a custom `vop-rules.toml` (`VOP_RULES_PATH`).
+    /// Falls back to the embedded rule table when unset.
+    pub rules_path: Option<PathBuf>,
+    /// Per-PSP circuit breaker and downstream lookup timeout settings.
+    pub circuit_breaker: CircuitBreakerConfig,
 }
 
 /// Configuration errors.
@@ -27,9 +36,17 @@ pub enum ConfigError {
     /// `HTTP_ADDR` is not a valid `host:port` or `:port` socket address.
     #[error("invalid HTTP_ADDR {0:?}: expected ip:port or :port")]
     InvalidListenAddr(String),
-    /// `SHUTDOWN_TIMEOUT` is not a positive duration such as `15s` or `500ms`.
-    #[error("invalid SHUTDOWN_TIMEOUT {0:?}: expected a positive duration like 15s or 500ms")]
-    InvalidShutdownTimeout(String),
+    /// A duration env var is not a positive duration such as `15s` or `500ms`.
+    #[error("invalid {var} {value:?}: expected a positive duration like 15s or 500ms")]
+    InvalidDuration {
+        /// Environment variable name.
+        var: &'static str,
+        /// Rejected raw value.
+        value: String,
+    },
+    /// `VOP_CB_FAILURE_THRESHOLD` is not a positive integer.
+    #[error("invalid VOP_CB_FAILURE_THRESHOLD {0:?}: expected a positive integer")]
+    InvalidFailureThreshold(String),
 }
 
 impl Config {
@@ -48,13 +65,35 @@ impl Config {
         };
         let shutdown_timeout = match value("SHUTDOWN_TIMEOUT") {
             None => DEFAULT_SHUTDOWN_TIMEOUT,
-            Some(raw) => parse_duration(&raw)?,
+            Some(raw) => parse_duration("SHUTDOWN_TIMEOUT", &raw)?,
+        };
+        let call_timeout = match value("VOP_CALL_TIMEOUT") {
+            None => DEFAULT_CALL_TIMEOUT,
+            Some(raw) => parse_duration("VOP_CALL_TIMEOUT", &raw)?,
+        };
+        let open_cooldown = match value("VOP_CB_OPEN_COOLDOWN") {
+            None => DEFAULT_OPEN_COOLDOWN,
+            Some(raw) => parse_duration("VOP_CB_OPEN_COOLDOWN", &raw)?,
+        };
+        let failure_threshold = match value("VOP_CB_FAILURE_THRESHOLD") {
+            None => DEFAULT_FAILURE_THRESHOLD,
+            Some(raw) => match raw.parse::<u32>() {
+                Ok(n) if n > 0 => n,
+                _ => return Err(ConfigError::InvalidFailureThreshold(raw)),
+            },
         };
 
         Ok(Self {
             listen_addr,
             environment: value("APP_ENV").unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned()),
             shutdown_timeout,
+            rules_path: value("VOP_RULES_PATH").map(PathBuf::from),
+            circuit_breaker: CircuitBreakerConfig {
+                failure_threshold,
+                open_cooldown,
+                half_open_max_probes: DEFAULT_HALF_OPEN_MAX_PROBES,
+                call_timeout,
+            },
         })
     }
 }
@@ -70,8 +109,11 @@ fn parse_listen_addr(raw: &str) -> Result<SocketAddr, ConfigError> {
         .map_err(|_| ConfigError::InvalidListenAddr(raw.to_owned()))
 }
 
-fn parse_duration(raw: &str) -> Result<Duration, ConfigError> {
-    let invalid = || ConfigError::InvalidShutdownTimeout(raw.to_owned());
+fn parse_duration(var: &'static str, raw: &str) -> Result<Duration, ConfigError> {
+    let invalid = || ConfigError::InvalidDuration {
+        var,
+        value: raw.to_owned(),
+    };
     let (number, to_duration): (&str, fn(u64) -> Duration) = if let Some(n) = raw.strip_suffix("ms")
     {
         (n, Duration::from_millis)
@@ -105,6 +147,8 @@ mod tests {
         assert_eq!(cfg.listen_addr, DEFAULT_LISTEN_ADDR.parse().expect("addr"));
         assert_eq!(cfg.environment, DEFAULT_ENVIRONMENT);
         assert_eq!(cfg.shutdown_timeout, DEFAULT_SHUTDOWN_TIMEOUT);
+        assert_eq!(cfg.rules_path, None);
+        assert_eq!(cfg.circuit_breaker, CircuitBreakerConfig::default());
     }
 
     #[test]
@@ -113,11 +157,19 @@ mod tests {
             ("HTTP_ADDR", " 127.0.0.1:9090 "),
             ("APP_ENV", "prod"),
             ("SHUTDOWN_TIMEOUT", "3s"),
+            ("VOP_RULES_PATH", " /etc/vop/rules.toml "),
+            ("VOP_CALL_TIMEOUT", "250ms"),
+            ("VOP_CB_FAILURE_THRESHOLD", "5"),
+            ("VOP_CB_OPEN_COOLDOWN", "30s"),
         ]))
         .expect("valid");
         assert_eq!(cfg.listen_addr.port(), 9090);
         assert_eq!(cfg.environment, "prod");
         assert_eq!(cfg.shutdown_timeout, Duration::from_secs(3));
+        assert_eq!(cfg.rules_path, Some(PathBuf::from("/etc/vop/rules.toml")));
+        assert_eq!(cfg.circuit_breaker.call_timeout, Duration::from_millis(250));
+        assert_eq!(cfg.circuit_breaker.failure_threshold, 5);
+        assert_eq!(cfg.circuit_breaker.open_cooldown, Duration::from_secs(30));
     }
 
     #[test]
@@ -140,14 +192,30 @@ mod tests {
     }
 
     #[test]
-    fn invalid_durations_are_reported() {
+    fn invalid_durations_and_threshold_are_reported() {
         for raw in ["soon", "0s", "-1s", "1.5s", "10m"] {
             let err = Config::from_env(source(&[("SHUTDOWN_TIMEOUT", raw)])).expect_err(raw);
             assert_eq!(
                 err,
-                ConfigError::InvalidShutdownTimeout(raw.into()),
+                ConfigError::InvalidDuration {
+                    var: "SHUTDOWN_TIMEOUT",
+                    value: raw.into(),
+                },
                 "{raw}"
             );
+        }
+        assert!(
+            Config::from_env(source(&[("VOP_CALL_TIMEOUT", "0ms")])).is_err(),
+            "zero call timeout must fail"
+        );
+        assert!(
+            Config::from_env(source(&[("VOP_CB_OPEN_COOLDOWN", "bad")])).is_err(),
+            "invalid cooldown must fail"
+        );
+        for bad in ["0", "-2", "abc"] {
+            let err =
+                Config::from_env(source(&[("VOP_CB_FAILURE_THRESHOLD", bad)])).expect_err(bad);
+            assert_eq!(err, ConfigError::InvalidFailureThreshold(bad.into()));
         }
     }
 }

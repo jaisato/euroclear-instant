@@ -1,0 +1,132 @@
+openapi: 3.1.0
+info:
+  title: EuroClear Instant — Verification of Payee (VoP) Service
+  version: 0.1.0
+  description: >
+    EPC Verification of Payee (Regulation (EU) 2024/886) payee name matching
+    service with per-PSP circuit breaker and graceful NOAP degradation.
+servers:
+  - url: http://localhost:28081
+    description: Local WSL2 Docker Compose
+paths:
+  /livez:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is running
+  /readyz:
+    get:
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service ready to receive traffic
+  /v1/info:
+    get:
+      summary: Service metadata, rules version and supported EPC VoP outcomes
+      responses:
+        "200":
+          description: Service metadata
+  /v1/vop/verify:
+    post:
+      summary: Verify payee name against beneficiary IBAN
+      description: >
+        Normalises and matches the payer-supplied name against the responding
+        PSP account holder record. Responding PSP timeouts, outages or open
+        circuit breakers degrade cleanly to HTTP 200 with outcome=NOAP and
+        degraded=true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyRequest"
+      responses:
+        "200":
+          description: Verification completed (including degraded NOAP)
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResponse"
+        "400":
+          description: Malformed JSON payload
+        "413":
+          description: Payload exceeds 16 KiB limit
+        "422":
+          description: Invalid IBAN, BIC or party_name
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+components:
+  schemas:
+    VerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [iban, party_name]
+      properties:
+        iban:
+          type: string
+          description: Beneficiary IBAN (ISO 13616 / ISO 7064 mod-97)
+        party_name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        party_type:
+          type: string
+          enum: [natural_person, legal_entity]
+          default: natural_person
+        bic:
+          type: string
+          description: Optional responding PSP BIC (ISO 9362 8 or 11 chars)
+    VerifyResponse:
+      type: object
+      required:
+        [outcome, reason_code, requires_acknowledgement, degraded, circuit_state, latency_us, rules_version]
+      properties:
+        outcome:
+          type: string
+          enum: [MTCH, CMTC, NMTC, NOAP]
+        suggested_name:
+          type: string
+          description: Actual account holder name; returned ONLY when outcome is CMTC.
+        reason_code:
+          type: string
+          enum:
+            [MATCH, CLOSE_MATCH, NO_MATCH, ACCOUNT_NOT_FOUND, ACCOUNT_CLOSED, PSP_TIMEOUT, PSP_UNAVAILABLE, CIRCUIT_OPEN]
+        requires_acknowledgement:
+          type: boolean
+        degraded:
+          type: boolean
+        circuit_state:
+          type: string
+          enum: [closed, open, half_open]
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+        latency_us:
+          type: integer
+          minimum: 0
+        rules_version:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status, code, detail]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+        detail:
+          type: string

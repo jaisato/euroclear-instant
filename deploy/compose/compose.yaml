@@ -176,6 +176,7 @@ services:
       APP_ENV: local
       HTTP_ADDR: :8080
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      VOP_SERVICE_URL: http://vop-service:8081
     ports: ["${BIND_ADDR:-127.0.0.1}:${PAYMENTS_API_PORT:-28080}:8080"]
 
   vop-service:

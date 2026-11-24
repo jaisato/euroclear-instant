@@ -33,6 +33,33 @@ paths:
         "200":
           description: Service info
 
+  /v1/vop:
+    post:
+      summary: Verify payee name against beneficiary IBAN (EPC Verification of Payee)
+      description: >
+        Proxies to vop-service with a strict timeout and degrades cleanly to
+        outcome=NOAP (HTTP 200, degraded=true) when the VoP engine or responding
+        PSP is unavailable (ADR-0004).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoPVerifyRequest"
+      responses:
+        "200":
+          description: Verification completed (including degraded NOAP)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoPVerifyResponse"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+
   /v1/accounts:
     post:
       summary: Create a EUR ledger account
@@ -277,6 +304,30 @@ components:
               amount_minor: { type: integer, format: int64 }
               bucket: { type: string, enum: [available, held] }
               created_at: { type: string, format: date-time }
+
+    VoPVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [iban, party_name]
+      properties:
+        iban: { type: string }
+        party_name: { type: string, minLength: 1, maxLength: 140 }
+        party_type: { type: string, enum: [natural_person, legal_entity], default: natural_person }
+        bic: { type: string }
+
+    VoPVerifyResponse:
+      type: object
+      required: [outcome, reason_code, requires_acknowledgement, degraded, latency_us]
+      properties:
+        outcome: { type: string, enum: [MTCH, CMTC, NMTC, NOAP] }
+        suggested_name: { type: string }
+        reason_code: { type: string }
+        requires_acknowledgement: { type: boolean }
+        degraded: { type: boolean }
+        circuit_state: { type: string, enum: [closed, open, half_open] }
+        score: { type: number, minimum: 0, maximum: 1 }
+        latency_us: { type: integer, minimum: 0 }
+        rules_version: { type: string }
 
     Problem:
       type: object

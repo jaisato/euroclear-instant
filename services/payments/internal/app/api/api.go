@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -29,6 +30,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
 )
 
@@ -60,6 +62,7 @@ type Problem struct {
 // Dependencies holds optional runtime dependencies for NewHandler.
 type Dependencies struct {
 	Payments *payments.Service
+	VoP      vopclient.Verifier
 	Checkers []health.Checker
 }
 
@@ -74,6 +77,9 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
 
 	var deps Dependencies
+	if cfg.VOPServiceURL != "" {
+		deps.VoP = vopclient.New(cfg.VOPServiceURL, cfg.VOPTimeout)
+	}
 	if cfg.DatabaseURL != "" {
 		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 		if err != nil {
@@ -124,6 +130,11 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 		writeJSON(w, http.StatusOK, info)
 	})
 
+	if deps.VoP != nil {
+		vh := &vopHandlers{vop: deps.VoP, logger: logger}
+		r.Post("/v1/vop", vh.verifyPayee)
+	}
+
 	if deps.Payments != nil {
 		h := &paymentHandlers{svc: deps.Payments, logger: logger}
 		r.Post("/v1/accounts", h.createAccount)
@@ -132,6 +143,54 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 		r.Get("/v1/accounts/{id}/ledger", h.getAccountLedger)
 	}
 	return r
+}
+
+type vopHandlers struct {
+	vop    vopclient.Verifier
+	logger *slog.Logger
+}
+
+func (h *vopHandlers) verifyPayee(w http.ResponseWriter, r *http.Request) {
+	var req vopclient.VerifyRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := iso20022.ValidateIBAN(req.IBAN); err != nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "invalid_iban", sanitizeDetail(err))
+		return
+	}
+	req.IBAN = iso20022.NormalizeIBAN(req.IBAN)
+	req.PartyName = strings.TrimSpace(req.PartyName)
+	if req.PartyName == "" || utf8.RuneCountInString(req.PartyName) > 140 {
+		writeProblem(w, http.StatusUnprocessableEntity, "invalid_party_name", "party_name must be 1..140 characters")
+		return
+	}
+	if req.PartyType == "" {
+		req.PartyType = vopclient.PartyNaturalPerson
+	}
+	if req.PartyType != vopclient.PartyNaturalPerson && req.PartyType != vopclient.PartyLegalEntity {
+		writeProblem(w, http.StatusUnprocessableEntity, "invalid_party_type", "party_type must be natural_person or legal_entity")
+		return
+	}
+	if bic := strings.TrimSpace(req.BIC); bic != "" {
+		if err := iso20022.ValidateBIC(bic); err != nil {
+			writeProblem(w, http.StatusUnprocessableEntity, "invalid_bic", sanitizeDetail(err))
+			return
+		}
+		req.BIC = strings.ToUpper(bic)
+	}
+
+	res, err := h.vop.Verify(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, vopclient.ErrValidation) {
+			writeProblem(w, http.StatusUnprocessableEntity, "validation_error", strings.TrimPrefix(err.Error(), "vopclient: validation error: "))
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "vop verification failed", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal_error", "an unexpected error occurred")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 type paymentHandlers struct {
