@@ -22,13 +22,16 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/redistest"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
 )
 
 func TestMain(m *testing.M) {
 	code := m.Run()
 	pgtest.CleanupShared()
+	redistest.CleanupShared()
 	os.Exit(code)
 }
 
@@ -519,6 +522,125 @@ func TestVoPEndpointAndRunWiring(t *testing.T) {
 		t.Fatalf("POST /v1/vop status = %d", resp.StatusCode)
 	}
 	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+}
+
+type stubSanctions struct {
+	fn func(ctx context.Context, iban string) (sanctions.Result, error)
+}
+
+func (s stubSanctions) CheckIBAN(ctx context.Context, iban string) (sanctions.Result, error) {
+	return s.fn(ctx, iban)
+}
+
+func TestPaymentSanctionsHTTPResponsesAndRedisRunWiring(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	ls := ledger.NewStore(pool)
+	is := idempotency.NewStore(pool)
+
+	omnibus, _ := ls.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES9121000418450200051332", BIC: "CAIXESBBXXX", HolderName: "Omnibus",
+		Kind: ledger.AccountKindSettlement, AllowNegative: true,
+	})
+	debtor, _ := ls.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES7921000813610123456789", BIC: "CAIXESBBXXX", HolderName: "Alice",
+		Kind: ledger.AccountKindCustomer,
+	})
+	_, _ = ls.PostJournal(ctx, ledger.JournalInput{
+		Reference: "fund:sanc", Description: "seed",
+		Postings: []ledger.PostingInput{
+			{AccountID: omnibus.ID, AmountMinor: -50_000, Bucket: ledger.BucketAvailable},
+			{AccountID: debtor.ID, AmountMinor: 50_000, Bucket: ledger.BucketAvailable},
+		},
+	})
+
+	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules()).WithSanctions(stubSanctions{
+		fn: func(_ context.Context, iban string) (sanctions.Result, error) {
+			if iban == "DE89370400440532013000" {
+				return sanctions.Result{Decision: sanctions.DecisionBlocked, MatchedEntryID: "EU.9003.42", Hit: true}, nil
+			}
+			if iban == "NL91ABNA0417164300" {
+				return sanctions.Result{}, sanctions.ErrUnavailable
+			}
+			return sanctions.Result{Decision: sanctions.DecisionClear}, nil
+		},
+	})
+	h := api.NewHandler(config.Config{ServiceName: api.ServiceName}, nil, api.Dependencies{Payments: svc})
+
+	postPay := func(credIBAN, credBIC, e2e, key string) *httptest.ResponseRecorder {
+		body := `{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"` + credIBAN + `","creditor_bic":"` + credBIC + `","creditor_name":"Hans","amount_minor":5000,"end_to_end_id":"` + e2e + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/payments", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Blocked creditor -> 403 Forbidden, zero liquidity held.
+	rec := postPay("DE89370400440532013000", "COBADEFFXXX", "E2E-SANC-BLK", "key-blk")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "sanctions_blocked") {
+		t.Fatalf("blocked = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Sanctions directory down -> 503 Service Unavailable.
+	rec = postPay("NL91ABNA0417164300", "ABNANL2AXXX", "E2E-SANC-ERR", "key-err")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "sanctions_unavailable") {
+		t.Fatalf("unavailable = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Confirm zero holds were created on debtor.
+	_, head, _ := ls.GetAccount(ctx, debtor.ID)
+	if head.HeldMinor != 0 || head.AvailableMinor != 50_000 {
+		t.Fatalf("expected untouched balance after blocked/unavailable, got %+v", head)
+	}
+
+	// Exercise Run() wiring with both DATABASE_URL and REDIS_URL (/readyz checks both).
+	rInst := redistest.Shared(t)
+	pgPool := pgtest.Shared(t).NewDatabase(t, false)
+	dsn := pgPool.Config().ConnString()
+
+	addrCh := make(chan string, 1)
+	runCtx, runCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- api.Run(runCtx, func(key string) string {
+			switch key {
+			case "DATABASE_URL":
+				return dsn
+			case "REDIS_URL":
+				return rInst.URL
+			default:
+				return ""
+			}
+		}, &syncBuffer{}, func(network, _ string) (net.Listener, error) {
+			ln, err := net.Listen(network, "127.0.0.1:0")
+			if err == nil {
+				addrCh <- ln.Addr().String()
+			}
+			return ln, err
+		})
+	}()
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for listener")
+	}
+	resp, err := http.Get("http://" + addr + "/readyz")
+	if err != nil {
+		t.Fatalf("readyz: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz status = %d", resp.StatusCode)
+	}
+	runCancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run: %v", err)
 	}

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic offline EU Consolidated Financial Sanctions XML fixture (FSF schema)
+     used by CI and local development. All identities below are strictly fictional. -->
+<export xmlns="http://eu.europa.ec/fpi/fsd/export" generationDate="2026-11-24T06:00:00.000+01:00" globalFileId="2026112401">
+  <sanctionEntity logicalId="900001" euReferenceNumber="EU.9001.01">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias wholeName="Viktor Petrovich Volkov" strong="true"/>
+    <nameAlias wholeName="Victor Volkov" strong="true"/>
+    <nameAlias wholeName="V. P. Volkov" strong="false"/>
+  </sanctionEntity>
+  <sanctionEntity logicalId="900002" euReferenceNumber="EU.9002.15">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias wholeName="Alejandra Núñez-Vázquez" strong="true"/>
+    <nameAlias wholeName="Alejandra Nunez Vazquez" strong="true"/>
+  </sanctionEntity>
+  <sanctionEntity logicalId="900003" euReferenceNumber="EU.9003.42">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias wholeName="Hans-Jürgen Weiß" strong="true"/>
+    <nameAlias wholeName="Hans Juergen Weiss" strong="true"/>
+  </sanctionEntity>
+  <sanctionEntity logicalId="900004" euReferenceNumber="EU.9004.77">
+    <subjectType code="enterprise" classificationCode="E"/>
+    <nameAlias wholeName="Meridian Maritime Holdings S.A." strong="true"/>
+    <nameAlias wholeName="Meridian Maritime" strong="true"/>
+  </sanctionEntity>
+  <sanctionEntity logicalId="900005" euReferenceNumber="EU.9005.88">
+    <subjectType code="enterprise" classificationCode="E"/>
+    <nameAlias wholeName="Nordstern Industrietechnik GmbH" strong="true"/>
+    <nameAlias wholeName="Nordstern Tech" strong="true"/>
+  </sanctionEntity>
+  <sanctionEntity logicalId="900006" euReferenceNumber="EU.9006.99">
+    <subjectType code="enterprise" classificationCode="E"/>
+    <nameAlias wholeName="Alba Comércio Offshore Lda" strong="true"/>
+  </sanctionEntity>
+</export>

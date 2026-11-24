@@ -10,13 +10,15 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --bin vop-service \
-    && install -D target/release/vop-service /out/vop-service
+    cargo build --release --locked --bin vop-service --bin sanctions-screener \
+    && install -D target/release/vop-service /out/vop-service \
+    && install -D target/release/sanctions-screener /out/sanctions-screener
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 LABEL org.opencontainers.image.source="https://github.com/jaisato/euroclear-instant" \
-      org.opencontainers.image.description="EuroClear Instant Verification of Payee service"
+      org.opencontainers.image.description="EuroClear Instant Verification of Payee and Sanctions Pre-Screening service"
 COPY --from=build /out/vop-service /app/vop-service
+COPY --from=build /out/sanctions-screener /app/sanctions-screener
 USER nonroot:nonroot
 ENV HTTP_ADDR=:8081
 EXPOSE 8081

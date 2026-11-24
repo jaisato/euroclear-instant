@@ -29,6 +29,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
@@ -80,6 +81,16 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	if cfg.VOPServiceURL != "" {
 		deps.VoP = vopclient.New(cfg.VOPServiceURL, cfg.VOPTimeout)
 	}
+	var sanctionsDir *sanctions.Directory
+	if cfg.RedisURL != "" {
+		dir, err := sanctions.NewDirectoryFromURL(cfg.RedisURL, sanctions.Options{})
+		if err != nil {
+			return fmt.Errorf("api: connect redis: %w", err)
+		}
+		defer func() { _ = dir.Close() }()
+		sanctionsDir = dir
+		deps.Checkers = append(deps.Checkers, health.NewChecker("redis", dir.Ping))
+	}
 	if cfg.DatabaseURL != "" {
 		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 		if err != nil {
@@ -90,7 +101,11 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		if err := migrations.Up(ctx, pool); err != nil {
 			return fmt.Errorf("api: migrate postgres: %w", err)
 		}
-		deps.Payments = payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())
+		svc := payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())
+		if sanctionsDir != nil {
+			svc.WithSanctions(sanctionsDir)
+		}
+		deps.Payments = svc
 		deps.Checkers = append(deps.Checkers, health.NewChecker("postgres", pool.Ping))
 	}
 
@@ -314,6 +329,10 @@ func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter,
 		writeProblem(w, http.StatusConflict, "duplicate_iban", "an account with this IBAN already exists")
 	case errors.Is(err, ledger.ErrInsufficientFunds):
 		writeProblem(w, http.StatusUnprocessableEntity, "insufficient_funds", "debtor account has insufficient available liquidity")
+	case errors.Is(err, payments.ErrSanctionsBlocked):
+		writeProblem(w, http.StatusForbidden, "sanctions_blocked", "payment blocked by EU sanctions pre-screening")
+	case errors.Is(err, payments.ErrSanctionsUnavailable):
+		writeProblem(w, http.StatusServiceUnavailable, "sanctions_unavailable", "sanctions screening directory is temporarily unavailable; please retry")
 	case errors.Is(err, ledger.ErrConcurrencyConflict):
 		writeProblem(w, http.StatusServiceUnavailable, "concurrency_conflict", "ledger contention detected; please retry")
 	case errors.Is(err, ledger.ErrAccountNotFound), errors.Is(err, payments.ErrPaymentNotFound):

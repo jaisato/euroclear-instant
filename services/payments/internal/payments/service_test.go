@@ -18,6 +18,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
 )
 
@@ -294,5 +295,77 @@ func TestConcurrentInitiateSameKeyAndDistinctPayments(t *testing.T) {
 	report, err := ls.VerifyInvariants(ctx)
 	if err != nil || !report.OK() {
 		t.Fatalf("invariants failed: %+v %v", report, err)
+	}
+}
+
+type stubSanctionsChecker struct {
+	fn func(ctx context.Context, iban string) (sanctions.Result, error)
+}
+
+func (s stubSanctionsChecker) CheckIBAN(ctx context.Context, iban string) (sanctions.Result, error) {
+	return s.fn(ctx, iban)
+}
+
+func TestInitiateSanctionsScreeningDecisions(t *testing.T) {
+	ctx := context.Background()
+	svc, ls, debtor := newServiceFixture(t)
+
+	var mode string
+	svc.WithSanctions(stubSanctionsChecker{fn: func(_ context.Context, iban string) (sanctions.Result, error) {
+		switch mode {
+		case "block_debtor":
+			if iban == debtor.IBAN {
+				return sanctions.Result{Decision: sanctions.DecisionBlocked, MatchedEntryID: "EU.1"}, nil
+			}
+		case "block_creditor":
+			if iban == "DE89370400440532013000" {
+				return sanctions.Result{Decision: sanctions.DecisionBlocked, MatchedEntryID: "EU.2"}, nil
+			}
+		case "review":
+			return sanctions.Result{Decision: sanctions.DecisionReview, MatchedEntryID: "EU.3"}, nil
+		case "unavailable":
+			return sanctions.Result{}, sanctions.ErrUnavailable
+		case "canceled":
+			return sanctions.Result{}, context.Canceled
+		}
+		return sanctions.Result{Decision: sanctions.DecisionClear}, nil
+	}})
+
+	req := payments.CreateRequest{
+		DebtorAccountID: debtor.ID,
+		CreditorIBAN:    "DE89370400440532013000",
+		CreditorBIC:     "COBADEFFXXX",
+		CreditorName:    "Bob",
+		AmountMinor:     1_000,
+		EndToEndID:      "E2E-SANC-1",
+	}
+
+	mode = "block_debtor"
+	if _, err := svc.Initiate(ctx, "k-s1", "", req); !errors.Is(err, payments.ErrSanctionsBlocked) {
+		t.Fatalf("block_debtor = %v", err)
+	}
+	mode = "block_creditor"
+	if _, err := svc.Initiate(ctx, "k-s2", "", req); !errors.Is(err, payments.ErrSanctionsBlocked) {
+		t.Fatalf("block_creditor = %v", err)
+	}
+	mode = "unavailable"
+	if _, err := svc.Initiate(ctx, "k-s3", "", req); !errors.Is(err, payments.ErrSanctionsUnavailable) {
+		t.Fatalf("unavailable = %v", err)
+	}
+	mode = "canceled"
+	if _, err := svc.Initiate(ctx, "k-s4", "", req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled = %v", err)
+	}
+
+	// REVIEW does not auto-block the instant payment rail.
+	mode = "review"
+	res, err := svc.Initiate(ctx, "k-s5", "", req)
+	if err != nil || res.StatusCode != http.StatusCreated {
+		t.Fatalf("review = %+v err=%v", res, err)
+	}
+
+	_, head, _ := ls.GetAccount(ctx, debtor.ID)
+	if head.HeldMinor != 1_000 {
+		t.Fatalf("expected only 1 hold (1000 minor), got held=%d", head.HeldMinor)
 	}
 }

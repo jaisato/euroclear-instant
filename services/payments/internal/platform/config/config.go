@@ -28,6 +28,7 @@ type Config struct {
 	Environment     string
 	HTTPAddr        string
 	DatabaseURL     string
+	RedisURL        string
 	VOPServiceURL   string
 	VOPTimeout      time.Duration
 	ShutdownTimeout time.Duration
@@ -36,9 +37,9 @@ type Config struct {
 
 // Load builds the configuration for the named service.
 //
-// Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, VOP_SERVICE_URL,
-// VOP_TIMEOUT, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug, info,
-// warn, error).
+// Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, REDIS_URL,
+// VOP_SERVICE_URL, VOP_TIMEOUT, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL
+// (debug, info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
@@ -49,10 +50,18 @@ func Load(service string, getenv Getenv) (Config, error) {
 		Environment:     valueOr(getenv("APP_ENV"), DefaultEnvironment),
 		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
 		DatabaseURL:     strings.TrimSpace(getenv("DATABASE_URL")),
+		RedisURL:        strings.TrimSpace(getenv("REDIS_URL")),
 		VOPServiceURL:   strings.TrimSpace(getenv("VOP_SERVICE_URL")),
 		VOPTimeout:      DefaultVOPTimeout,
 		ShutdownTimeout: DefaultShutdownTimeout,
 		LogLevel:        slog.LevelInfo,
+	}
+
+	if cfg.RedisURL != "" {
+		u, err := url.Parse(cfg.RedisURL)
+		if err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Host == "" {
+			return Config{}, fmt.Errorf("config: invalid REDIS_URL %q: must be a redis(s) URL with host", cfg.RedisURL)
+		}
 	}
 
 	if cfg.VOPServiceURL != "" {

@@ -176,9 +176,11 @@ services:
       APP_ENV: local
       HTTP_ADDR: :8080
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      REDIS_URL: redis://redis:6379/0
       VOP_SERVICE_URL: http://vop-service:8081
     ports: ["${BIND_ADDR:-127.0.0.1}:${PAYMENTS_API_PORT:-28080}:8080"]
     depends_on:
+      redis: { condition: service_healthy }
       vop-service: { condition: service_started }
 
   vop-service:

@@ -50,7 +50,7 @@ Se construye por fases, con cada feature en su propia rama y pull request:
 |---|---|---|
 | 0 | Fundaciones: monorepo, CI, entorno local | ✅ Completada |
 | 1 | Ledger de doble entrada e ISO 20022 | ✅ Completada |
-| 2 | VoP (Rust) y cribado de sanciones | ⏳ |
+| 2 | VoP (Rust) y cribado de sanciones | ✅ Completada |
 | 3 | Temporal, outbox/CDC, fraude y reconciliación | ⏳ |
 | 4 | Consola | ⏳ |
 | 5 | Plataforma de producción (Hetzner + k3s + Cloudflare) | ⏳ |

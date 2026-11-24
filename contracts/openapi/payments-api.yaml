@@ -133,6 +133,12 @@ paths:
                 $ref: "#/components/schemas/Payment"
         "400":
           $ref: "#/components/responses/Problem"
+        "403":
+          description: Payment blocked by EU sanctions pre-screening (no liquidity reserved)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "404":
           description: Debtor account not found
           content:
