@@ -1,26 +1,40 @@
-// Package api wires the payments HTTP API. It is kept separate from
-// cmd/api/main.go so the full startup and shutdown path is unit-tested.
+// Package api wires the payments HTTP API using chi. It is kept separate from
+// cmd/api/main.go so the full routing, idempotency and shutdown paths are tested.
 package api
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
+	"github.com/jaisato/euroclear-instant/services/payments/migrations"
 )
 
 // ServiceName identifies this binary in logs, traces and metrics.
 const ServiceName = "payments-api"
+
+const maxRequestBodyBytes = 64 << 10 // 64 KiB
 
 // ListenFunc matches net.Listen and allows tests to inject listeners.
 type ListenFunc func(network, address string) (net.Listener, error)
@@ -33,7 +47,23 @@ type Info struct {
 	Environment string `json:"environment"`
 }
 
-// Run loads configuration, starts the HTTP server and blocks until ctx is
+// Problem implements RFC 9457 Problem Details for HTTP APIs.
+type Problem struct {
+	Type   string `json:"type"`
+	Title  string `json:"title"`
+	Status int    `json:"status"`
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Dependencies holds optional runtime dependencies for NewHandler.
+type Dependencies struct {
+	Payments *payments.Service
+	Checkers []health.Checker
+}
+
+// Run loads configuration, connects to PostgreSQL when DATABASE_URL is set,
+// runs pending migrations, starts the HTTP server and blocks until ctx is
 // cancelled and the server has shut down.
 func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen ListenFunc) error {
 	cfg, err := config.Load(ServiceName, getenv)
@@ -42,21 +72,46 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
 
+	var deps Dependencies
+	if cfg.DatabaseURL != "" {
+		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return fmt.Errorf("api: connect postgres: %w", err)
+		}
+		defer pool.Close()
+
+		if err := migrations.Up(ctx, pool); err != nil {
+			return fmt.Errorf("api: migrate postgres: %w", err)
+		}
+		deps.Payments = payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())
+		deps.Checkers = append(deps.Checkers, health.NewChecker("postgres", pool.Ping))
+	}
+
 	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("api: listen on %s: %w", cfg.HTTPAddr, err)
 	}
 
 	logger.InfoContext(ctx, "http server listening", "addr", ln.Addr().String(), "environment", cfg.Environment)
-	err = httpserver.Serve(ctx, httpserver.New(NewHandler(cfg, logger)), ln, cfg.ShutdownTimeout)
+	err = httpserver.Serve(ctx, httpserver.New(NewHandler(cfg, logger, deps)), ln, cfg.ShutdownTimeout)
 	logger.InfoContext(context.WithoutCancel(ctx), "http server stopped")
 	return err
 }
 
-// NewHandler builds the HTTP routes exposed by the API.
-func NewHandler(cfg config.Config, logger *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
-	health.NewHandler(2*time.Second, logger).Register(mux)
+// NewHandler builds the chi HTTP router exposed by payments-api.
+func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.Recoverer)
+
+	healthMux := http.NewServeMux()
+	health.NewHandler(2*time.Second, logger, deps.Checkers...).Register(healthMux)
+	r.Get("/livez", healthMux.ServeHTTP)
+	r.Get("/readyz", healthMux.ServeHTTP)
 
 	info := Info{
 		Service:     cfg.ServiceName,
@@ -64,9 +119,187 @@ func NewHandler(cfg config.Config, logger *slog.Logger) http.Handler {
 		Commit:      version.Commit,
 		Environment: cfg.Environment,
 	}
-	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(info)
+	r.Get("/v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, info)
 	})
-	return mux
+
+	if deps.Payments != nil {
+		h := &paymentHandlers{svc: deps.Payments, logger: logger}
+		r.Post("/v1/accounts", h.createAccount)
+		r.Post("/v1/payments", h.createPayment)
+		r.Get("/v1/payments/{id}", h.getPayment)
+		r.Get("/v1/accounts/{id}/ledger", h.getAccountLedger)
+	}
+	return r
+}
+
+type paymentHandlers struct {
+	svc    *payments.Service
+	logger *slog.Logger
+}
+
+type createAccountRequest struct {
+	IBAN          string             `json:"iban"`
+	BIC           string             `json:"bic"`
+	HolderName    string             `json:"holder_name"`
+	Kind          ledger.AccountKind `json:"kind"`
+	AllowNegative bool               `json:"allow_negative"`
+}
+
+func (h *paymentHandlers) createAccount(w http.ResponseWriter, r *http.Request) {
+	var req createAccountRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Kind == "" {
+		req.Kind = ledger.AccountKindCustomer
+	}
+	acc, err := h.svc.CreateAccount(r.Context(), ledger.CreateAccountParams{
+		IBAN:          req.IBAN,
+		BIC:           req.BIC,
+		HolderName:    req.HolderName,
+		Kind:          req.Kind,
+		AllowNegative: req.AllowNegative,
+	})
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, payments.AccountView{
+		ID:            acc.ID,
+		IBAN:          acc.IBAN,
+		BIC:           acc.BIC,
+		HolderName:    acc.HolderName,
+		Currency:      acc.Currency,
+		Kind:          acc.Kind,
+		AllowNegative: acc.AllowNegative,
+		CreatedAt:     acc.CreatedAt,
+	})
+}
+
+func (h *paymentHandlers) createPayment(w http.ResponseWriter, r *http.Request) {
+	var req payments.CreateRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+
+	res, err := h.svc.Initiate(r.Context(), r.Header.Get("Idempotency-Key"), r.Header.Get("traceparent"), req)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+		return
+	}
+	if res.Replay {
+		w.Header().Set("Idempotent-Replay", "true")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(res.StatusCode)
+	_, _ = w.Write(res.Body)
+}
+
+func (h *paymentHandlers) getPayment(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "invalid_id", "invalid payment UUID")
+		return
+	}
+	pay, err := h.svc.GetPayment(r.Context(), id)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pay)
+}
+
+func (h *paymentHandlers) getAccountLedger(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "invalid_id", "invalid account UUID")
+		return
+	}
+	limit, ok := parseOptionalInt(w, r, "limit")
+	if !ok {
+		return
+	}
+	offset, ok := parseOptionalInt(w, r, "offset")
+	if !ok {
+		return
+	}
+
+	view, err := h.svc.GetAccountLedger(r.Context(), id, limit, offset)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, payments.ErrValidation), errors.Is(err, ledger.ErrInvalidInput), errors.Is(err, idempotency.ErrInvalidInput):
+		writeProblem(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
+	case errors.Is(err, idempotency.ErrKeyConflict):
+		writeProblem(w, http.StatusUnprocessableEntity, "idempotency_key_conflict", "Idempotency-Key was already used with a different request payload")
+	case errors.Is(err, idempotency.ErrDuplicateEndToEndID):
+		writeProblem(w, http.StatusConflict, "duplicate_end_to_end_id", "EndToEndId was already submitted for this account")
+	case errors.Is(err, idempotency.ErrInProgress):
+		writeProblem(w, http.StatusConflict, "idempotency_in_progress", "a request with this Idempotency-Key is currently being processed")
+	case errors.Is(err, ledger.ErrDuplicateIBAN):
+		writeProblem(w, http.StatusConflict, "duplicate_iban", "an account with this IBAN already exists")
+	case errors.Is(err, ledger.ErrInsufficientFunds):
+		writeProblem(w, http.StatusUnprocessableEntity, "insufficient_funds", "debtor account has insufficient available liquidity")
+	case errors.Is(err, ledger.ErrAccountNotFound), errors.Is(err, payments.ErrPaymentNotFound):
+		writeProblem(w, http.StatusNotFound, "not_found", "requested resource does not exist")
+	default:
+		h.logger.ErrorContext(ctx, "unhandled api error", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal_error", "an unexpected error occurred")
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeProblem(w, http.StatusBadRequest, "invalid_json", "malformed or unknown JSON field in request body")
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeProblem(w, http.StatusBadRequest, "invalid_json", "request body must contain a single JSON object")
+		return false
+	}
+	return true
+}
+
+func parseOptionalInt(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return 0, true
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		writeProblem(w, http.StatusBadRequest, "invalid_query", fmt.Sprintf("query parameter %q must be a non-negative integer", name))
+		return 0, false
+	}
+	return v, true
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeProblem(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(Problem{
+		Type:   "https://euroclear-instant.jasato.com/problems/" + code,
+		Title:  http.StatusText(status),
+		Status: status,
+		Code:   code,
+		Detail: detail,
+	})
 }

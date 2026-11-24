@@ -8,14 +8,28 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/jaisato/euroclear-instant/services/payments/internal/app/api"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.CleanupShared()
+	os.Exit(code)
+}
 
 // syncBuffer is a goroutine-safe log sink.
 type syncBuffer struct {
@@ -36,7 +50,7 @@ func (b *syncBuffer) String() string {
 }
 
 func TestNewHandlerServesInfoAndHealth(t *testing.T) {
-	h := api.NewHandler(config.Config{ServiceName: api.ServiceName, Environment: "test"}, nil)
+	h := api.NewHandler(config.Config{ServiceName: api.ServiceName, Environment: "test"}, nil, api.Dependencies{})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
@@ -57,6 +71,160 @@ func TestNewHandlerServesInfoAndHealth(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s status = %d", path, rec.Code)
 		}
+	}
+}
+
+func TestPaymentEndpointsAndIdempotencyHTTP(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	ls := ledger.NewStore(pool)
+	is := idempotency.NewStore(pool)
+	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules())
+	handler := api.NewHandler(
+		config.Config{ServiceName: api.ServiceName, Environment: "test"},
+		nil,
+		api.Dependencies{Payments: svc},
+	)
+
+	doJSON := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Create omnibus + debtor accounts via POST /v1/accounts.
+	rec := doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES9121000418450200051332","bic":"CAIXESBBXXX","holder_name":"Omnibus","kind":"settlement","allow_negative":true}`, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create omnibus = %d %s", rec.Code, rec.Body.String())
+	}
+	var omnibus payments.AccountView
+	_ = json.Unmarshal(rec.Body.Bytes(), &omnibus)
+
+	rec = doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES7921000813610123456789","bic":"CAIXESBBXXX","holder_name":"Alice Garcia"}`, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create debtor = %d %s", rec.Code, rec.Body.String())
+	}
+	var debtor payments.AccountView
+	_ = json.Unmarshal(rec.Body.Bytes(), &debtor)
+
+	// Duplicate IBAN -> 409 Conflict.
+	rec = doJSON(http.MethodPost, "/v1/accounts", `{"iban":"ES7921000813610123456789","bic":"CAIXESBBXXX","holder_name":"Dup"}`, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("dup iban = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Fund debtor with 500.00 EUR.
+	if _, err := ls.PostJournal(ctx, ledger.JournalInput{
+		Reference: "fund:http-test", Description: "seed",
+		Postings: []ledger.PostingInput{
+			{AccountID: omnibus.ID, AmountMinor: -50_000, Bucket: ledger.BucketAvailable},
+			{AccountID: debtor.ID, AmountMinor: 50_000, Bucket: ledger.BucketAvailable},
+		},
+	}); err != nil {
+		t.Fatalf("fund debtor: %v", err)
+	}
+
+	// 2. POST /v1/payments with Idempotency-Key -> 201 Created.
+	payBody := `{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"DE89370400440532013000","creditor_bic":"COBADEFFXXX","creditor_name":"Bob Weber","amount_minor":10000,"currency":"EUR","end_to_end_id":"E2E-HTTP-1","remittance_info":"Rent"}`
+	rec = doJSON(http.MethodPost, "/v1/payments", payBody, map[string]string{"Idempotency-Key": "http-idem-1"})
+	if rec.Code != http.StatusCreated || rec.Header().Get("Idempotent-Replay") != "" {
+		t.Fatalf("create payment = %d replay=%q body=%s", rec.Code, rec.Header().Get("Idempotent-Replay"), rec.Body.String())
+	}
+	var created payments.Payment
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode payment: %v", err)
+	}
+
+	// 3. Exact replay -> 201 + Idempotent-Replay: true + identical payment.
+	replay := doJSON(http.MethodPost, "/v1/payments", payBody, map[string]string{"Idempotency-Key": "http-idem-1"})
+	if replay.Code != http.StatusCreated || replay.Header().Get("Idempotent-Replay") != "true" {
+		t.Fatalf("replay = %d hdr=%q body=%s", replay.Code, replay.Header().Get("Idempotent-Replay"), replay.Body.String())
+	}
+	var replayed payments.Payment
+	if err := json.Unmarshal(replay.Body.Bytes(), &replayed); err != nil || replayed != created {
+		t.Fatalf("replayed = %+v (err=%v), want %+v", replayed, err, created)
+	}
+
+	// 4. Same Idempotency-Key with different payload -> 422.
+	diffBody := strings.Replace(payBody, `"amount_minor":10000`, `"amount_minor":20000`, 1)
+	rec = doJSON(http.MethodPost, "/v1/payments", diffBody, map[string]string{"Idempotency-Key": "http-idem-1"})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("hash mismatch = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Different Idempotency-Key with same EndToEndId -> 409.
+	rec = doJSON(http.MethodPost, "/v1/payments", payBody, map[string]string{"Idempotency-Key": "http-idem-2"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate E2E = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Insufficient funds -> 422.
+	overBody := strings.Replace(strings.Replace(payBody, `"amount_minor":10000`, `"amount_minor":99999`, 1), "E2E-HTTP-1", "E2E-OVER", 1)
+	rec = doJSON(http.MethodPost, "/v1/payments", overBody, map[string]string{"Idempotency-Key": "http-over"})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("overdraft = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. In-progress idempotency key -> 409.
+	_, _ = is.Claim(ctx, idempotency.ClaimParams{
+		Scope:       "payment:" + debtor.ID.String(),
+		Key:         "in-flight",
+		EndToEndID:  "E2E-INFLIGHT",
+		RequestHash: idempotency.HashRequest([]byte(`{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"DE89370400440532013000","creditor_bic":"COBADEFFXXX","creditor_name":"Bob Weber","amount_minor":1000,"currency":"EUR","end_to_end_id":"E2E-INFLIGHT"}`)),
+	})
+	inflightBody := `{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"DE89370400440532013000","creditor_bic":"COBADEFFXXX","creditor_name":"Bob Weber","amount_minor":1000,"currency":"EUR","end_to_end_id":"E2E-INFLIGHT"}`
+	rec = doJSON(http.MethodPost, "/v1/payments", inflightBody, map[string]string{"Idempotency-Key": "in-flight"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("in-progress = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. GET /v1/payments/{id} and GET /v1/accounts/{id}/ledger.
+	rec = doJSON(http.MethodGet, "/v1/payments/"+created.ID.String(), "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get payment = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(http.MethodGet, "/v1/accounts/"+debtor.ID.String()+"/ledger?limit=10&offset=0", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get ledger = %d %s", rec.Code, rec.Body.String())
+	}
+	var ledgerView payments.AccountLedgerView
+	if err := json.Unmarshal(rec.Body.Bytes(), &ledgerView); err != nil || ledgerView.Balance.AvailableMinor != 40_000 || ledgerView.Balance.HeldMinor != 10_000 {
+		t.Fatalf("ledger view = %+v %v", ledgerView, err)
+	}
+
+	// 9. Bad requests, unknown fields, trailing JSON, invalid UUIDs, 404s, invalid query params.
+	badCases := []struct {
+		method, path, body string
+		wantStatus         int
+	}{
+		{http.MethodPost, "/v1/accounts", `{bad json`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/accounts", `{"iban":"DE89370400440532013000","unknown":1}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/payments", `{}{}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/payments", payBody, http.StatusUnprocessableEntity}, // missing Idempotency-Key
+		{http.MethodGet, "/v1/payments/not-a-uuid", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/payments/" + uuid.NewString(), "", http.StatusNotFound},
+		{http.MethodGet, "/v1/accounts/not-a-uuid/ledger", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/accounts/" + uuid.NewString() + "/ledger", "", http.StatusNotFound},
+		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?limit=-1", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/accounts/" + debtor.ID.String() + "/ledger?offset=abc", "", http.StatusBadRequest},
+	}
+	for i, tc := range badCases {
+		rec := doJSON(tc.method, tc.path, tc.body, nil)
+		if rec.Code != tc.wantStatus {
+			t.Errorf("badCase[%d] %s %s = %d, want %d (body=%s)", i, tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
+		}
+	}
+
+	// 10. Internal error (closed pool) returns 500 without leaking stack/DSN.
+	pool.Close()
+	rec = doJSON(http.MethodGet, "/v1/payments/"+created.ID.String(), "", nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("closed pool = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -112,25 +280,91 @@ func TestRunServesUntilContextCancelled(t *testing.T) {
 	}
 }
 
-func TestRunFailsOnInvalidConfig(t *testing.T) {
-	getenv := func(key string) string {
+func TestRunWithDatabaseURLConnectsMigratesAndExposesReadyz(t *testing.T) {
+	pool := pgtest.Shared(t).NewDatabase(t, false)
+	dsn := pool.Config().ConnString()
+
+	var logs syncBuffer
+	addrCh := make(chan string, 1)
+	listen := func(network, _ string) (net.Listener, error) {
+		ln, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			addrCh <- ln.Addr().String()
+		}
+		return ln, err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- api.Run(ctx, func(key string) string {
+			if key == "DATABASE_URL" {
+				return dsn
+			}
+			return ""
+		}, &logs, listen)
+	}()
+
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("run exited early: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for listener")
+	}
+
+	resp, err := http.Get("http://" + addr + "/readyz")
+	if err != nil {
+		t.Fatalf("readyz: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz status = %d", resp.StatusCode)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	// Invalid config.
+	if err := api.Run(context.Background(), func(key string) string {
 		if key == "LOG_LEVEL" {
 			return "loud"
 		}
 		return ""
-	}
-	err := api.Run(context.Background(), getenv, &syncBuffer{}, net.Listen)
-	if err == nil || !strings.Contains(err.Error(), "LOG_LEVEL") {
+	}, &syncBuffer{}, net.Listen); err == nil || !strings.Contains(err.Error(), "LOG_LEVEL") {
 		t.Fatalf("got %v", err)
 	}
-}
 
-func TestRunFailsWhenListenFails(t *testing.T) {
+	// Invalid DATABASE_URL.
+	if err := api.Run(context.Background(), func(key string) string {
+		if key == "DATABASE_URL" {
+			return "://bad-url"
+		}
+		return ""
+	}, &syncBuffer{}, net.Listen); err == nil || !strings.Contains(err.Error(), "connect postgres") {
+		t.Fatalf("got %v", err)
+	}
+
+	// Unreachable DATABASE_URL fails migrations.
+	if err := api.Run(context.Background(), func(key string) string {
+		if key == "DATABASE_URL" {
+			return "postgres://postgres:postgres@127.0.0.1:1/ledger?connect_timeout=1"
+		}
+		return ""
+	}, &syncBuffer{}, net.Listen); err == nil || !strings.Contains(err.Error(), "migrate postgres") {
+		t.Fatalf("got %v", err)
+	}
+
+	// Listen error.
 	boom := errors.New("address in use")
-	listen := func(string, string) (net.Listener, error) { return nil, boom }
-
-	err := api.Run(context.Background(), func(string) string { return "" }, &syncBuffer{}, listen)
-	if !errors.Is(err, boom) {
+	if err := api.Run(context.Background(), func(string) string { return "" }, &syncBuffer{}, func(string, string) (net.Listener, error) {
+		return nil, boom
+	}); !errors.Is(err, boom) {
 		t.Fatalf("got %v", err)
 	}
 }

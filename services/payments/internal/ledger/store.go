@@ -161,10 +161,35 @@ func (s *Store) PostJournal(ctx context.Context, in JournalInput) (Journal, erro
 	return result, nil
 }
 
+// RunInTx executes fn inside an ACID PostgreSQL transaction with automatic
+// bounded retries on optimistic concurrency conflicts, serialization failures
+// and deadlocks. Callers that combine ledger writes with domain tables (e.g.
+// payments + idempotency completion) use RunInTx with CreateHoldTx.
+func (s *Store) RunInTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	return s.withRetry(ctx, fn)
+}
+
 // CreateHold reserves funds on the debtor's account by moving AmountMinor from
 // the available bucket into the held bucket, recording the hold and emitting a
 // FundsReserved outbox event atomically.
 func (s *Store) CreateHold(ctx context.Context, p CreateHoldParams) (Hold, error) {
+	var hold Hold
+	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		h, err := CreateHoldTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		hold = h
+		return nil
+	})
+	if err != nil {
+		return Hold{}, err
+	}
+	return hold, nil
+}
+
+// CreateHoldTx performs CreateHold inside an existing transaction started by RunInTx.
+func CreateHoldTx(ctx context.Context, tx pgx.Tx, p CreateHoldParams) (Hold, error) {
 	if p.PaymentID == uuid.Nil || p.AccountID == uuid.Nil || p.AmountMinor <= 0 {
 		return Hold{}, fmt.Errorf("%w: payment_id, account_id and positive amount_minor are required", ErrInvalidInput)
 	}
@@ -176,47 +201,41 @@ func (s *Store) CreateHold(ctx context.Context, p CreateHoldParams) (Hold, error
 		desc = "SEPA Instant liquidity reservation"
 	}
 
-	var hold Hold
-	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		journal, err := postJournalTx(ctx, tx, JournalInput{
-			Reference:   "hold:" + p.PaymentID.String(),
-			Description: desc,
-			Postings: []PostingInput{
-				{AccountID: p.AccountID, AmountMinor: -p.AmountMinor, Bucket: BucketAvailable},
-				{AccountID: p.AccountID, AmountMinor: p.AmountMinor, Bucket: BucketHeld},
-			},
-			Outbox: []OutboxEvent{{
-				AggregateType: "payment",
-				AggregateID:   p.PaymentID.String(),
-				EventType:     "FundsReserved",
-				Payload:       defaultJSON(p.Payload),
-				TraceParent:   p.TraceParent,
-			}},
-		})
-		if err != nil {
-			if errors.Is(err, ErrDuplicateReference) {
-				return fmt.Errorf("%w: %s", ErrDuplicateHold, p.PaymentID)
-			}
-			return err
-		}
-
-		holdID := uuid.New()
-		err = tx.QueryRow(ctx, `
-			INSERT INTO holds (id, payment_id, account_id, amount_minor, status, hold_journal_id)
-			VALUES ($1, $2, $3, $4, 'active', $5)
-			RETURNING id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
-		`, holdID, p.PaymentID, p.AccountID, p.AmountMinor, journal.ID).Scan(
-			&hold.ID, &hold.PaymentID, &hold.AccountID, &hold.AmountMinor,
-			&hold.Status, &hold.HoldJournalID, &hold.ResolutionJournalID,
-			&hold.CreatedAt, &hold.ResolvedAt,
-		)
-		if err != nil {
-			return mapWriteError("insert hold", err)
-		}
-		return nil
+	journal, err := postJournalTx(ctx, tx, JournalInput{
+		Reference:   "hold:" + p.PaymentID.String(),
+		Description: desc,
+		Postings: []PostingInput{
+			{AccountID: p.AccountID, AmountMinor: -p.AmountMinor, Bucket: BucketAvailable},
+			{AccountID: p.AccountID, AmountMinor: p.AmountMinor, Bucket: BucketHeld},
+		},
+		Outbox: []OutboxEvent{{
+			AggregateType: "payment",
+			AggregateID:   p.PaymentID.String(),
+			EventType:     "FundsReserved",
+			Payload:       defaultJSON(p.Payload),
+			TraceParent:   p.TraceParent,
+		}},
 	})
 	if err != nil {
+		if errors.Is(err, ErrDuplicateReference) {
+			return Hold{}, fmt.Errorf("%w: %s", ErrDuplicateHold, p.PaymentID)
+		}
 		return Hold{}, err
+	}
+
+	var hold Hold
+	holdID := uuid.New()
+	err = tx.QueryRow(ctx, `
+		INSERT INTO holds (id, payment_id, account_id, amount_minor, status, hold_journal_id)
+		VALUES ($1, $2, $3, $4, 'active', $5)
+		RETURNING id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
+	`, holdID, p.PaymentID, p.AccountID, p.AmountMinor, journal.ID).Scan(
+		&hold.ID, &hold.PaymentID, &hold.AccountID, &hold.AmountMinor,
+		&hold.Status, &hold.HoldJournalID, &hold.ResolutionJournalID,
+		&hold.CreatedAt, &hold.ResolvedAt,
+	)
+	if err != nil {
+		return Hold{}, mapWriteError("insert hold", err)
 	}
 	return hold, nil
 }

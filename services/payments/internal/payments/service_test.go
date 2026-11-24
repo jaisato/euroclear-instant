@@ -1,0 +1,210 @@
+package payments_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.CleanupShared()
+	os.Exit(code)
+}
+
+func newServiceFixture(t *testing.T) (*payments.Service, *ledger.Store, ledger.Account) {
+	t.Helper()
+	ctx := context.Background()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	ls := ledger.NewStore(pool)
+	is := idempotency.NewStore(pool)
+	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules())
+
+	omnibus, err := svc.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN:          "ES9121000418450200051332",
+		BIC:           "CAIXESBBXXX",
+		HolderName:    "Omnibus",
+		Kind:          ledger.AccountKindSettlement,
+		AllowNegative: true,
+	})
+	if err != nil {
+		t.Fatalf("create omnibus: %v", err)
+	}
+	debtor, err := svc.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN:       "ES7921000813610123456789",
+		BIC:        "CAIXESBBXXX",
+		HolderName: "Alicia Peña",
+		Kind:       ledger.AccountKindCustomer,
+	})
+	if err != nil {
+		t.Fatalf("create debtor: %v", err)
+	}
+	if _, err := ls.PostJournal(ctx, ledger.JournalInput{
+		Reference:   "seed:debtor",
+		Description: "seed",
+		Postings: []ledger.PostingInput{
+			{AccountID: omnibus.ID, AmountMinor: -50_000, Bucket: ledger.BucketAvailable},
+			{AccountID: debtor.ID, AmountMinor: 50_000, Bucket: ledger.BucketAvailable},
+		},
+	}); err != nil {
+		t.Fatalf("seed debtor: %v", err)
+	}
+	return svc, ls, debtor
+}
+
+func TestInitiateReplayConflictAndLedgerView(t *testing.T) {
+	ctx := context.Background()
+	svc, ls, debtor := newServiceFixture(t)
+
+	req := payments.CreateRequest{
+		DebtorAccountID: debtor.ID,
+		CreditorIBAN:    "DE89 3704 0044 0532 0130 00",
+		CreditorBIC:     "cobadeffxxx",
+		CreditorName:    "Bob Weber GmbH",
+		AmountMinor:     12_500,
+		EndToEndID:      "E2E-PAY-001",
+		RemittanceInfo:  "Invoice 42",
+	}
+
+	// 1. First initiation succeeds with 201 and Replay=false.
+	res, err := svc.Initiate(ctx, "key-001", "00-trace-01", req)
+	if err != nil || res.StatusCode != http.StatusCreated || res.Replay {
+		t.Fatalf("Initiate = %+v %v", res, err)
+	}
+	var created payments.Payment
+	if err := json.Unmarshal(res.Body, &created); err != nil {
+		t.Fatalf("decode payment: %v", err)
+	}
+	if created.Status != payments.StatusReserved || created.AmountMinor != 12_500 || created.CreditorIBAN != "DE89370400440532013000" {
+		t.Fatalf("created = %+v", created)
+	}
+
+	// 2. Identical retry replays stored response without double-holding funds.
+	replay, err := svc.Initiate(ctx, "key-001", "", req)
+	if err != nil || !replay.Replay || replay.StatusCode != http.StatusCreated {
+		t.Fatalf("replay = %+v %v", replay, err)
+	}
+	var replayed payments.Payment
+	if err := json.Unmarshal(replay.Body, &replayed); err != nil || replayed != created {
+		t.Fatalf("replayed = %+v (err=%v), want %+v", replayed, err, created)
+	}
+
+	// 3. Same key with mutated payload returns ErrKeyConflict (HTTP 422).
+	mutated := req
+	mutated.AmountMinor = 99_999
+	if _, err := svc.Initiate(ctx, "key-001", "", mutated); !errors.Is(err, idempotency.ErrKeyConflict) {
+		t.Fatalf("expected ErrKeyConflict, got %v", err)
+	}
+
+	// 4. Different key with same EndToEndId returns ErrDuplicateEndToEndID (HTTP 409).
+	if _, err := svc.Initiate(ctx, "key-002", "", req); !errors.Is(err, idempotency.ErrDuplicateEndToEndID) {
+		t.Fatalf("expected ErrDuplicateEndToEndID, got %v", err)
+	}
+
+	// 5. Insufficient funds fails and aborts the idempotency claim cleanly.
+	overdraft := req
+	overdraft.AmountMinor = 90_000
+	overdraft.EndToEndID = "E2E-OVERDRAFT"
+	if _, err := svc.Initiate(ctx, "key-overdraft", "", overdraft); !errors.Is(err, ledger.ErrInsufficientFunds) {
+		t.Fatalf("expected ErrInsufficientFunds, got %v", err)
+	}
+	// Because the claim was aborted, the same key can be retried with an affordable amount.
+	overdraft.AmountMinor = 5_000
+	if res2, err := svc.Initiate(ctx, "key-overdraft", "", overdraft); err != nil || res2.Replay {
+		t.Fatalf("retry after abort failed: %+v %v", res2, err)
+	}
+
+	// 6. GetPayment & GetAccountLedger reflect both holds (125 + 50 = 175 EUR held; 325 EUR available).
+	loaded, err := svc.GetPayment(ctx, created.ID)
+	if err != nil || loaded.ID != created.ID {
+		t.Fatalf("GetPayment = %+v %v", loaded, err)
+	}
+	if _, err := svc.GetPayment(ctx, uuid.New()); !errors.Is(err, payments.ErrPaymentNotFound) {
+		t.Fatalf("expected ErrPaymentNotFound, got %v", err)
+	}
+
+	view, err := svc.GetAccountLedger(ctx, debtor.ID, 10, 0)
+	if err != nil {
+		t.Fatalf("GetAccountLedger: %v", err)
+	}
+	if view.Balance.AvailableMinor != 32_500 || view.Balance.HeldMinor != 17_500 || len(view.Postings) != 5 {
+		t.Fatalf("unexpected ledger view: %+v (postings=%d)", view.Balance, len(view.Postings))
+	}
+	if _, err := svc.GetAccountLedger(ctx, uuid.New(), 10, 0); !errors.Is(err, ledger.ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound, got %v", err)
+	}
+
+	report, err := ls.VerifyInvariants(ctx)
+	if err != nil || !report.OK() {
+		t.Fatalf("invariants failed: %+v %v", report, err)
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	ctx := context.Background()
+	svc, _, debtor := newServiceFixture(t)
+
+	// CreateAccount validation.
+	for _, p := range []ledger.CreateAccountParams{
+		{IBAN: "BAD", BIC: "CAIXESBBXXX", HolderName: "A", Kind: ledger.AccountKindCustomer},
+		{IBAN: "DE89370400440532013000", BIC: "BAD", HolderName: "A", Kind: ledger.AccountKindCustomer},
+		{IBAN: "DE89370400440532013000", BIC: "COBADEFFXXX", HolderName: "", Kind: ledger.AccountKindCustomer},
+	} {
+		if _, err := svc.CreateAccount(ctx, p); !errors.Is(err, payments.ErrValidation) {
+			t.Errorf("CreateAccount(%+v) = %v, want ErrValidation", p, err)
+		}
+	}
+
+	base := func() payments.CreateRequest {
+		return payments.CreateRequest{
+			DebtorAccountID: debtor.ID,
+			CreditorIBAN:    "DE89370400440532013000",
+			CreditorBIC:     "COBADEFFXXX",
+			CreditorName:    "Bob",
+			AmountMinor:     1_000,
+			Currency:        "EUR",
+			EndToEndID:      "E2E-1",
+		}
+	}
+
+	if _, err := svc.Initiate(ctx, "", "", base()); !errors.Is(err, payments.ErrValidation) {
+		t.Fatalf("missing key: got %v", err)
+	}
+
+	mutations := []func(*payments.CreateRequest){
+		func(r *payments.CreateRequest) { r.DebtorAccountID = uuid.Nil },
+		func(r *payments.CreateRequest) { r.Currency = "USD" },
+		func(r *payments.CreateRequest) { r.AmountMinor = 0 },
+		func(r *payments.CreateRequest) { r.AmountMinor = 200_000_00 },
+		func(r *payments.CreateRequest) { r.CreditorIBAN = "BAD" },
+		func(r *payments.CreateRequest) { r.CreditorBIC = "BAD" },
+		func(r *payments.CreateRequest) { r.CreditorName = "" },
+		func(r *payments.CreateRequest) { r.EndToEndID = "/bad" },
+		func(r *payments.CreateRequest) { r.RemittanceInfo = strings.Repeat("a", 141) },
+		func(r *payments.CreateRequest) { r.CreditorIBAN = debtor.IBAN },
+	}
+	for i, m := range mutations {
+		r := base()
+		m(&r)
+		if _, err := svc.Initiate(ctx, "k", "", r); !errors.Is(err, payments.ErrValidation) {
+			t.Errorf("mutation %d: got %v, want ErrValidation", i, err)
+		}
+	}
+	unknownDebtor := base()
+	unknownDebtor.DebtorAccountID = uuid.New()
+	if _, err := svc.Initiate(ctx, "k", "", unknownDebtor); !errors.Is(err, ledger.ErrAccountNotFound) {
+		t.Fatalf("unknown debtor: got %v", err)
+	}
+}
