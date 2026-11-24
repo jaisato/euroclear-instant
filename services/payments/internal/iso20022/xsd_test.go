@@ -5,8 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-
-	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 )
 
 func TestXSDContractValidation(t *testing.T) {
@@ -33,7 +31,7 @@ func TestXSDContractValidation(t *testing.T) {
 			xmlBytes := mustMarshal(t, tc.doc)
 			schema := filepath.Join(xsdDir, tc.xsd)
 
-			cmd := exec.Command(xmllint, "--noout", "--schema", schema, "-")
+			cmd := exec.Command(xmllint, "--nonet", "--noout", "--schema", schema, "-")
 			cmd.Stdin = bytes.NewReader(xmlBytes)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("xmllint rejected valid %s:\n%s\nXML:\n%s", tc.name, out, xmlBytes)
@@ -44,14 +42,14 @@ func TestXSDContractValidation(t *testing.T) {
 	// Negative test: schema rejects invalid ChrgBr in pacs.008.
 	bad := samplePacs008()
 	bad.Body.CdtTrfTxInf[0].ChrgBr = "DEBT"
-	cmd := exec.Command(xmllint, "--noout", "--schema", filepath.Join(xsdDir, "pacs.008.001.08.xsd"), "-")
+	cmd := exec.Command(xmllint, "--nonet", "--noout", "--schema", filepath.Join(xsdDir, "pacs.008.001.08.xsd"), "-")
 	cmd.Stdin = bytes.NewReader(mustMarshal(t, bad))
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("xmllint should reject invalid ChrgBr, output: %s", out)
 	}
 
 	// Sanity check: MarshalDocument includes the XML declaration.
-	if !bytes.HasPrefix(mustMarshal(t, iso20022.Pacs008Document{}), []byte("<?xml ")) {
+	if !bytes.HasPrefix(mustMarshal(t, samplePacs008()), []byte("<?xml ")) {
 		t.Fatal("missing XML declaration")
 	}
 }

@@ -84,6 +84,12 @@ func ParseMinor(s string) (int64, error) {
 
 // MarshalXML serialises Amount as <name Ccy="EUR">12.34</name>.
 func (a Amount) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	if !isCurrencyCode(a.Currency) {
+		return fmt.Errorf("%w: invalid currency %q", ErrInvalidAmount, a.Currency)
+	}
+	if a.Minor <= 0 {
+		return fmt.Errorf("%w: amount must be positive (got %d)", ErrInvalidAmount, a.Minor)
+	}
 	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "Ccy"}, Value: a.Currency})
 	return e.EncodeElement(a.FormatDecimal(), start)
 }
@@ -96,6 +102,9 @@ func (a *Amount) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			ccy = attr.Value
 		}
 	}
+	if !isCurrencyCode(ccy) {
+		return fmt.Errorf("%w: missing or invalid Ccy attribute %q", ErrInvalidAmount, ccy)
+	}
 	var raw string
 	if err := d.DecodeElement(&raw, &start); err != nil {
 		return err
@@ -107,6 +116,18 @@ func (a *Amount) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	a.Currency = ccy
 	a.Minor = minor
 	return nil
+}
+
+func isCurrencyCode(s string) bool {
+	if len(s) != 3 {
+		return false
+	}
+	for i := range 3 {
+		if s[i] < 'A' || s[i] > 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 func isAllDigits(s string) bool {

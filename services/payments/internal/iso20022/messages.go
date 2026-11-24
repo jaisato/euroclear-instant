@@ -160,9 +160,10 @@ type PaymentReturnV9 struct {
 
 // ReturnGroupHeader identifies a pacs.004 return batch.
 type ReturnGroupHeader struct {
-	MsgID   string `xml:"MsgId"`
-	CreDtTm string `xml:"CreDtTm"`
-	NbOfTxs string `xml:"NbOfTxs"`
+	MsgID    string         `xml:"MsgId"`
+	CreDtTm  string         `xml:"CreDtTm"`
+	NbOfTxs  string         `xml:"NbOfTxs"`
+	SttlmInf SettlementInfo `xml:"SttlmInf"`
 }
 
 // ReturnTxInfo models a single returned/reverted transfer.
@@ -257,8 +258,9 @@ func MarshalDocument(doc any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// UnmarshalDocument decodes an XML document into dst and verifies its namespace
-// matches expectedNS.
+// UnmarshalDocument decodes an XML document into dst in a single pass,
+// rejecting XML directives (such as DTD/DOCTYPE) and verifying its root
+// namespace matches expectedNS.
 func UnmarshalDocument(data []byte, expectedNS string, dst any) error {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	tok, err := nextStartElement(dec)
@@ -268,7 +270,7 @@ func UnmarshalDocument(data []byte, expectedNS string, dst any) error {
 	if tok.Name.Local != "Document" || tok.Name.Space != expectedNS {
 		return fmt.Errorf("%w: got {%s}%s, want {%s}Document", ErrInvalidNamespace, tok.Name.Space, tok.Name.Local, expectedNS)
 	}
-	if err := xml.Unmarshal(data, dst); err != nil {
+	if err := dec.DecodeElement(dst, &tok); err != nil {
 		return fmt.Errorf("iso20022: unmarshal xml: %w", err)
 	}
 	return nil
@@ -280,8 +282,11 @@ func nextStartElement(dec *xml.Decoder) (xml.StartElement, error) {
 		if err != nil {
 			return xml.StartElement{}, err
 		}
-		if se, ok := tok.(xml.StartElement); ok {
-			return se, nil
+		switch t := tok.(type) {
+		case xml.Directive:
+			return xml.StartElement{}, fmt.Errorf("%w: XML directives/DTDs are forbidden", ErrRuleViolation)
+		case xml.StartElement:
+			return t, nil
 		}
 	}
 }

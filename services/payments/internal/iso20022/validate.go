@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Validation sentinel errors.
@@ -73,6 +74,10 @@ func ValidateIBAN(raw string) error {
 	if iban[2] < '0' || iban[2] > '9' || iban[3] < '0' || iban[3] > '9' {
 		return fmt.Errorf("%w: check digits must be numeric", ErrInvalidIBAN)
 	}
+	// ISO 13616 forbids check digits 00, 01 and 99 (check = 98 - (n mod 97), so range is 02..98).
+	if check := iban[2:4]; check == "00" || check == "01" || check == "99" {
+		return fmt.Errorf("%w: check digits %s are forbidden by ISO 13616", ErrInvalidIBAN, check)
+	}
 	// Rearrange: move first 4 chars to the end and compute mod 97 incrementally.
 	rearranged := iban[4:] + iban[:4]
 	rem := 0
@@ -104,12 +109,26 @@ func ValidateBIC(raw string) error {
 }
 
 // ValidateEndToEndID validates an EPC SCT Inst EndToEndId (1–35 Latin chars,
-// no leading/trailing '/' and no '//').
+// non-blank, no leading/trailing '/' and no '//').
 func ValidateEndToEndID(id string) error {
-	if !e2eRe.MatchString(id) || strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") || strings.Contains(id, "//") {
+	if strings.TrimSpace(id) == "" || !e2eRe.MatchString(id) || strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") || strings.Contains(id, "//") {
 		return fmt.Errorf("%w: %q", ErrInvalidEndToEndID, id)
 	}
 	return nil
+}
+
+func validateCanonicalIBAN(raw string) error {
+	if raw != NormalizeIBAN(raw) {
+		return fmt.Errorf("%w: must be canonical uppercase without spaces", ErrInvalidIBAN)
+	}
+	return ValidateIBAN(raw)
+}
+
+func validateCanonicalBIC(raw string) error {
+	if raw != strings.ToUpper(strings.TrimSpace(raw)) {
+		return fmt.Errorf("%w: must be canonical uppercase without spaces", ErrInvalidBIC)
+	}
+	return ValidateBIC(raw)
 }
 
 // ValidateUETR checks RFC 4122 lowercase UUID v4 format required by ISO 20022.
@@ -147,6 +166,11 @@ func ValidatePacs008(doc *Pacs008Document, rules Rules) error {
 }
 
 func validatePacs008Tx(idx int, tx CreditTransferTx, rules Rules) error {
+	if tx.PmtID.InstrID != "" {
+		if err := validateMax35("InstrId", tx.PmtID.InstrID); err != nil {
+			return fmt.Errorf("tx[%d]: %w", idx, err)
+		}
+	}
 	if err := ValidateEndToEndID(tx.PmtID.EndToEndID); err != nil {
 		return fmt.Errorf("tx[%d]: %w", idx, err)
 	}
@@ -168,25 +192,28 @@ func validatePacs008Tx(idx int, tx CreditTransferTx, rules Rules) error {
 	if tx.ChrgBr != "SLEV" {
 		return fmt.Errorf("%w: tx[%d] ChrgBr must be SLEV (got %q)", ErrRuleViolation, idx, tx.ChrgBr)
 	}
-	if strings.TrimSpace(tx.Dbtr.Name) == "" || len(tx.Dbtr.Name) > 140 {
+	if strings.TrimSpace(tx.Dbtr.Name) == "" || utf8.RuneCountInString(tx.Dbtr.Name) > 140 {
 		return fmt.Errorf("%w: tx[%d] invalid debtor name", ErrRuleViolation, idx)
 	}
-	if strings.TrimSpace(tx.Cdtr.Name) == "" || len(tx.Cdtr.Name) > 140 {
+	if strings.TrimSpace(tx.Cdtr.Name) == "" || utf8.RuneCountInString(tx.Cdtr.Name) > 140 {
 		return fmt.Errorf("%w: tx[%d] invalid creditor name", ErrRuleViolation, idx)
 	}
-	if err := ValidateIBAN(tx.DbtrAcct.ID.IBAN); err != nil {
+	if err := validateCanonicalIBAN(tx.DbtrAcct.ID.IBAN); err != nil {
 		return fmt.Errorf("tx[%d] debtor: %w", idx, err)
 	}
-	if err := ValidateIBAN(tx.CdtrAcct.ID.IBAN); err != nil {
+	if err := validateCanonicalIBAN(tx.CdtrAcct.ID.IBAN); err != nil {
 		return fmt.Errorf("tx[%d] creditor: %w", idx, err)
 	}
-	if err := ValidateBIC(tx.DbtrAgt.FinInstnID.BICFI); err != nil {
+	if tx.DbtrAcct.ID.IBAN == tx.CdtrAcct.ID.IBAN {
+		return fmt.Errorf("%w: tx[%d] debtor and creditor IBAN must differ", ErrRuleViolation, idx)
+	}
+	if err := validateCanonicalBIC(tx.DbtrAgt.FinInstnID.BICFI); err != nil {
 		return fmt.Errorf("tx[%d] debtor agent: %w", idx, err)
 	}
-	if err := ValidateBIC(tx.CdtrAgt.FinInstnID.BICFI); err != nil {
+	if err := validateCanonicalBIC(tx.CdtrAgt.FinInstnID.BICFI); err != nil {
 		return fmt.Errorf("tx[%d] creditor agent: %w", idx, err)
 	}
-	if tx.RmtInf != nil && len(tx.RmtInf.Ustrd) > 140 {
+	if tx.RmtInf != nil && utf8.RuneCountInString(tx.RmtInf.Ustrd) > 140 {
 		return fmt.Errorf("%w: tx[%d] remittance exceeds 140 chars", ErrRuleViolation, idx)
 	}
 	return nil
@@ -204,6 +231,11 @@ func ValidatePacs002(doc *Pacs002Document) error {
 		return fmt.Errorf("%w: pacs.002 requires at least one TxInfAndSts", ErrRuleViolation)
 	}
 	for i, tx := range doc.Body.TxInfAndSts {
+		if tx.StsID != "" {
+			if err := validateMax35("StsId", tx.StsID); err != nil {
+				return fmt.Errorf("tx[%d]: %w", i, err)
+			}
+		}
 		if err := ValidateEndToEndID(tx.OrgnlEndToEndID); err != nil {
 			return fmt.Errorf("tx[%d]: %w", i, err)
 		}
@@ -221,6 +253,11 @@ func ValidatePacs002(doc *Pacs002Document) error {
 			}
 		default:
 			return fmt.Errorf("%w: tx[%d] unknown TxSts %q", ErrRuleViolation, i, tx.TxSts)
+		}
+		if tx.StsRsnInf != nil {
+			if err := validateAddtlInf(tx.StsRsnInf.AdditionalInfo); err != nil {
+				return fmt.Errorf("tx[%d]: %w", i, err)
+			}
 		}
 		if tx.AccptncDtTm != "" {
 			if err := validateDateTime("AccptncDtTm", tx.AccptncDtTm); err != nil {
@@ -243,6 +280,9 @@ func ValidatePacs004(doc *Pacs004Document, rules Rules) error {
 	if err := validateDateTime("GrpHdr.CreDtTm", hdr.CreDtTm); err != nil {
 		return err
 	}
+	if hdr.SttlmInf.SttlmMtd != "CLRG" {
+		return fmt.Errorf("%w: SttlmMtd must be CLRG (got %q)", ErrRuleViolation, hdr.SttlmInf.SttlmMtd)
+	}
 	if err := validateTxCount(hdr.NbOfTxs, len(doc.Body.TxInf)); err != nil {
 		return err
 	}
@@ -264,6 +304,9 @@ func ValidatePacs004(doc *Pacs004Document, rules Rules) error {
 		}
 		if !reasonRe.MatchString(tx.RtrRsnInf.Reason.Code) {
 			return fmt.Errorf("%w: tx[%d] invalid return reason %q", ErrRuleViolation, i, tx.RtrRsnInf.Reason.Code)
+		}
+		if err := validateAddtlInf(tx.RtrRsnInf.AdditionalInfo); err != nil {
+			return fmt.Errorf("tx[%d]: %w", i, err)
 		}
 	}
 	return nil
@@ -293,10 +336,10 @@ func ValidatePacs028(doc *Pacs028Document) error {
 		if err := ValidateUETR(tx.OrgnlUETR); err != nil {
 			return fmt.Errorf("tx[%d]: %w", i, err)
 		}
-		if err := ValidateBIC(tx.InstgAgt.FinInstnID.BICFI); err != nil {
+		if err := validateCanonicalBIC(tx.InstgAgt.FinInstnID.BICFI); err != nil {
 			return fmt.Errorf("tx[%d] instg agent: %w", i, err)
 		}
-		if err := ValidateBIC(tx.InstdAgt.FinInstnID.BICFI); err != nil {
+		if err := validateCanonicalBIC(tx.InstdAgt.FinInstnID.BICFI); err != nil {
 			return fmt.Errorf("tx[%d] instd agent: %w", i, err)
 		}
 	}
@@ -315,10 +358,10 @@ func ValidateCamt056(doc *Camt056Document, rules Rules) error {
 	if err := validateDateTime("Assgnmt.CreDtTm", a.CreDtTm); err != nil {
 		return err
 	}
-	if err := ValidateBIC(a.Assgnr.Agt.FinInstnID.BICFI); err != nil {
+	if err := validateCanonicalBIC(a.Assgnr.Agt.FinInstnID.BICFI); err != nil {
 		return fmt.Errorf("assigner: %w", err)
 	}
-	if err := ValidateBIC(a.Assgne.Agt.FinInstnID.BICFI); err != nil {
+	if err := validateCanonicalBIC(a.Assgne.Agt.FinInstnID.BICFI); err != nil {
 		return fmt.Errorf("assignee: %w", err)
 	}
 	if len(doc.Body.Undrlyg.TxInf) == 0 {
@@ -343,6 +386,9 @@ func ValidateCamt056(doc *Camt056Document, rules Rules) error {
 		if !reasonRe.MatchString(tx.CxlRsnInf.Reason.Code) {
 			return fmt.Errorf("%w: tx[%d] invalid cancellation reason %q", ErrRuleViolation, i, tx.CxlRsnInf.Reason.Code)
 		}
+		if err := validateAddtlInf(tx.CxlRsnInf.AdditionalInfo); err != nil {
+			return fmt.Errorf("tx[%d]: %w", i, err)
+		}
 	}
 	return nil
 }
@@ -355,8 +401,16 @@ func validateSimpleHeader(h SimpleGroupHeader) error {
 }
 
 func validateMax35(field, value string) error {
-	if value == "" || len(value) > 35 {
-		return fmt.Errorf("%w: %s length must be 1..35 (got %d)", ErrRuleViolation, field, len(value))
+	n := utf8.RuneCountInString(value)
+	if strings.TrimSpace(value) == "" || n > 35 {
+		return fmt.Errorf("%w: %s length must be 1..35 (got %d)", ErrRuleViolation, field, n)
+	}
+	return nil
+}
+
+func validateAddtlInf(value string) error {
+	if value != "" && utf8.RuneCountInString(value) > 105 {
+		return fmt.Errorf("%w: AddtlInf exceeds 105 characters", ErrRuleViolation)
 	}
 	return nil
 }
@@ -369,6 +423,9 @@ func validateDateTime(field, value string) error {
 }
 
 func validateTxCount(nbOfTxs string, actual int) error {
+	if nbOfTxs == "" || !isAllDigits(nbOfTxs) {
+		return fmt.Errorf("%w: NbOfTxs=%q must be unsigned digits", ErrRuleViolation, nbOfTxs)
+	}
 	n, err := strconv.Atoi(nbOfTxs)
 	if err != nil || n <= 0 || n != actual {
 		return fmt.Errorf("%w: NbOfTxs=%q does not match transaction count %d", ErrRuleViolation, nbOfTxs, actual)

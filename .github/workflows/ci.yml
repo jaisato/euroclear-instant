@@ -88,7 +88,7 @@ jobs:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: services/payments
       - name: Ensure xmllint (ISO 20022 XSD contract tests)
-        run: command -v xmllint >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq libxml2-utils)
+        run: command -v xmllint >/dev/null || (sudo apt-get update -qq && DEBIAN_FRONTEND=noninteractive sudo -E apt-get install -y -qq --no-install-recommends libxml2-utils)
       - name: Test (race + coverage)
         run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=cover.out ./...
       - name: Coverage gate (>= 95% lines, main wiring excluded)

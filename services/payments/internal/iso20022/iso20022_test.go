@@ -76,7 +76,12 @@ func samplePacs002() *iso20022.Pacs002Document {
 func samplePacs004() *iso20022.Pacs004Document {
 	return &iso20022.Pacs004Document{
 		Body: iso20022.PaymentReturnV9{
-			GrpHdr: iso20022.ReturnGroupHeader{MsgID: "RTR-001", CreDtTm: ts, NbOfTxs: "1"},
+			GrpHdr: iso20022.ReturnGroupHeader{
+				MsgID:    "RTR-001",
+				CreDtTm:  ts,
+				NbOfTxs:  "1",
+				SttlmInf: iso20022.SettlementInfo{SttlmMtd: "CLRG"},
+			},
 			TxInf: []iso20022.ReturnTxInfo{{
 				RtrID:              "R-1",
 				OrgnlEndToEndID:    "E2E-2026-0001",
@@ -175,7 +180,11 @@ func TestPrimitiveValidators(t *testing.T) {
 			t.Errorf("ValidateIBAN(%q) failed: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"ES91", "ES912100041845020005133", "119121000418450200051332", "ESAA21000418450200051332", "ES912100041845020005133!", "ES9121000418450200051333"} {
+	for _, bad := range []string{
+		"ES91", "ES912100041845020005133", "119121000418450200051332",
+		"ESAA21000418450200051332", "ES912100041845020005133!", "ES9121000418450200051333",
+		"ES0021000418450200051332", "ES0121000418450200051332", "ES9921000418450200051332",
+	} {
 		if err := iso20022.ValidateIBAN(bad); !errors.Is(err, iso20022.ErrInvalidIBAN) {
 			t.Errorf("ValidateIBAN(%q) = %v, want ErrInvalidIBAN", bad, err)
 		}
@@ -187,11 +196,10 @@ func TestPrimitiveValidators(t *testing.T) {
 	if err := iso20022.ValidateBIC("BAD!"); !errors.Is(err, iso20022.ErrInvalidBIC) {
 		t.Fatalf("expected ErrInvalidBIC, got %v", err)
 	}
-	if err := iso20022.ValidateEndToEndID("/leading"); !errors.Is(err, iso20022.ErrInvalidEndToEndID) {
-		t.Fatalf("expected ErrInvalidEndToEndID, got %v", err)
-	}
-	if err := iso20022.ValidateEndToEndID("a//b"); !errors.Is(err, iso20022.ErrInvalidEndToEndID) {
-		t.Fatalf("expected ErrInvalidEndToEndID, got %v", err)
+	for _, badE2E := range []string{"/leading", "trailing/", "a//b", "   "} {
+		if err := iso20022.ValidateEndToEndID(badE2E); !errors.Is(err, iso20022.ErrInvalidEndToEndID) {
+			t.Fatalf("ValidateEndToEndID(%q) = %v, want ErrInvalidEndToEndID", badE2E, err)
+		}
 	}
 	if err := iso20022.ValidateUETR("not-a-uuid"); !errors.Is(err, iso20022.ErrInvalidUETR) {
 		t.Fatalf("expected ErrInvalidUETR, got %v", err)
@@ -228,7 +236,7 @@ func TestMarshalUnmarshalRoundTripAllFiveMessages(t *testing.T) {
 		if err := iso20022.ValidatePacs002(orig); err != nil {
 			t.Fatalf("validate: %v", err)
 		}
-		raw, _ := iso20022.MarshalDocument(orig)
+		raw := mustMarshal(t, orig)
 		var back iso20022.Pacs002Document
 		if err := iso20022.UnmarshalDocument(raw, iso20022.NamespacePacs002, &back); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -240,7 +248,7 @@ func TestMarshalUnmarshalRoundTripAllFiveMessages(t *testing.T) {
 		if err := iso20022.ValidatePacs004(orig, rules); err != nil {
 			t.Fatalf("validate: %v", err)
 		}
-		raw, _ := iso20022.MarshalDocument(orig)
+		raw := mustMarshal(t, orig)
 		var back iso20022.Pacs004Document
 		if err := iso20022.UnmarshalDocument(raw, iso20022.NamespacePacs004, &back); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -252,7 +260,7 @@ func TestMarshalUnmarshalRoundTripAllFiveMessages(t *testing.T) {
 		if err := iso20022.ValidatePacs028(orig); err != nil {
 			t.Fatalf("validate: %v", err)
 		}
-		raw, _ := iso20022.MarshalDocument(orig)
+		raw := mustMarshal(t, orig)
 		var back iso20022.Pacs028Document
 		if err := iso20022.UnmarshalDocument(raw, iso20022.NamespacePacs028, &back); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -264,24 +272,41 @@ func TestMarshalUnmarshalRoundTripAllFiveMessages(t *testing.T) {
 		if err := iso20022.ValidateCamt056(orig, rules); err != nil {
 			t.Fatalf("validate: %v", err)
 		}
-		raw, _ := iso20022.MarshalDocument(orig)
+		raw := mustMarshal(t, orig)
 		var back iso20022.Camt056Document
 		if err := iso20022.UnmarshalDocument(raw, iso20022.NamespaceCamt056, &back); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 	})
 
-	// Malformed XML & bad amount XML errors.
+	// Malformed XML, DOCTYPE/DTD, missing Ccy and invalid marshal amounts.
 	var dummy iso20022.Pacs008Document
 	if err := iso20022.UnmarshalDocument([]byte("not xml"), iso20022.NamespacePacs008, &dummy); err == nil {
 		t.Fatal("expected error on non-XML")
 	}
-	badAmt := strings.Replace(string(mustMarshal(t, samplePacs008())), "125.50", "bad", 1)
-	if err := iso20022.UnmarshalDocument([]byte(badAmt), iso20022.NamespacePacs008, &dummy); err == nil {
+	dtdXML := `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "y">]><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"/>`
+	if err := iso20022.UnmarshalDocument([]byte(dtdXML), iso20022.NamespacePacs008, &dummy); !errors.Is(err, iso20022.ErrRuleViolation) {
+		t.Fatalf("expected ErrRuleViolation on DOCTYPE, got %v", err)
+	}
+	validXML := string(mustMarshal(t, samplePacs008()))
+	if err := iso20022.UnmarshalDocument([]byte(strings.Replace(validXML, "125.50", "bad", 1)), iso20022.NamespacePacs008, &dummy); err == nil {
 		t.Fatal("expected error on bad amount")
+	}
+	if err := iso20022.UnmarshalDocument([]byte(strings.Replace(validXML, ` Ccy="EUR"`, "", 1)), iso20022.NamespacePacs008, &dummy); !errors.Is(err, iso20022.ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount on missing Ccy, got %v", err)
 	}
 	if _, err := iso20022.MarshalDocument(func() {}); err == nil {
 		t.Fatal("expected marshal error on func")
+	}
+	badCcyDoc := samplePacs008()
+	badCcyDoc.Body.CdtTrfTxInf[0].IntrBkSttlmAmt = iso20022.Amount{Currency: "eur", Minor: 100}
+	if _, err := iso20022.MarshalDocument(badCcyDoc); !errors.Is(err, iso20022.ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount marshaling lowercase currency, got %v", err)
+	}
+	zeroAmtDoc := samplePacs008()
+	zeroAmtDoc.Body.CdtTrfTxInf[0].IntrBkSttlmAmt = iso20022.NewEUR(0)
+	if _, err := iso20022.MarshalDocument(zeroAmtDoc); !errors.Is(err, iso20022.ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount marshaling zero amount, got %v", err)
 	}
 }
 
@@ -311,6 +336,8 @@ func TestValidationRuleViolations(t *testing.T) {
 		func(d *iso20022.Pacs008Document) { d.Body.GrpHdr.CreDtTm = "bad" },
 		func(d *iso20022.Pacs008Document) { d.Body.GrpHdr.SttlmInf.SttlmMtd = "INDA" },
 		func(d *iso20022.Pacs008Document) { d.Body.GrpHdr.NbOfTxs = "2" },
+		func(d *iso20022.Pacs008Document) { d.Body.GrpHdr.NbOfTxs = "+1" },
+		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].PmtID.InstrID = strings.Repeat("a", 36) },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].PmtID.EndToEndID = "" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].PmtID.TxID = "" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].PmtID.UETR = "bad" },
@@ -325,8 +352,12 @@ func TestValidationRuleViolations(t *testing.T) {
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].Dbtr.Name = "" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].Cdtr.Name = "" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].DbtrAcct.ID.IBAN = "ES00" },
+		func(d *iso20022.Pacs008Document) {
+			d.Body.CdtTrfTxInf[0].DbtrAcct.ID.IBAN = "es91 2100 0418 4502 0005 1332"
+		},
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].CdtrAcct.ID.IBAN = "DE00" },
-		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].DbtrAgt.FinInstnID.BICFI = "BAD" },
+		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].CdtrAcct.ID.IBAN = validIBAN },
+		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].DbtrAgt.FinInstnID.BICFI = "caixesbbxxx" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].CdtrAgt.FinInstnID.BICFI = "BAD" },
 		func(d *iso20022.Pacs008Document) { d.Body.CdtTrfTxInf[0].RmtInf.Ustrd = strings.Repeat("x", 141) },
 	}
@@ -336,6 +367,13 @@ func TestValidationRuleViolations(t *testing.T) {
 		if err := iso20022.ValidatePacs008(d, rules); err == nil {
 			t.Errorf("pacs.008 mutation %d should have failed", i)
 		}
+	}
+	// 140-rune Spanish name with multibyte UTF-8 characters (280 bytes) is valid.
+	utf8Doc := samplePacs008()
+	utf8Doc.Body.CdtTrfTxInf[0].Dbtr.Name = strings.Repeat("ñ", 140)
+	utf8Doc.Body.CdtTrfTxInf[0].RmtInf.Ustrd = strings.Repeat("á", 140)
+	if err := iso20022.ValidatePacs008(utf8Doc, rules); err != nil {
+		t.Fatalf("140-rune Spanish UTF-8 fields should be valid: %v", err)
 	}
 	// Custom rules with no ceiling allow >100k EUR (IPR 2024/886).
 	big := samplePacs008()
@@ -348,11 +386,15 @@ func TestValidationRuleViolations(t *testing.T) {
 	p2Mutations := []func(*iso20022.Pacs002Document){
 		func(d *iso20022.Pacs002Document) { d.Body.GrpHdr.MsgID = "" },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts = nil },
+		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].StsID = strings.Repeat("s", 36) },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].OrgnlEndToEndID = "" },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].OrgnlTxID = "" },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].OrgnlUETR = "bad" },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].TxSts = "XXXX" },
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].StsRsnInf = nil },
+		func(d *iso20022.Pacs002Document) {
+			d.Body.TxInfAndSts[0].StsRsnInf.AdditionalInfo = strings.Repeat("a", 106)
+		},
 		func(d *iso20022.Pacs002Document) { d.Body.TxInfAndSts[0].AccptncDtTm = "not-a-ts" },
 	}
 	for i, mutate := range p2Mutations {
@@ -373,6 +415,7 @@ func TestValidationRuleViolations(t *testing.T) {
 	p4Mutations := []func(*iso20022.Pacs004Document){
 		func(d *iso20022.Pacs004Document) { d.Body.GrpHdr.MsgID = "" },
 		func(d *iso20022.Pacs004Document) { d.Body.GrpHdr.CreDtTm = "bad" },
+		func(d *iso20022.Pacs004Document) { d.Body.GrpHdr.SttlmInf.SttlmMtd = "INDA" },
 		func(d *iso20022.Pacs004Document) { d.Body.GrpHdr.NbOfTxs = "0" },
 		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].RtrID = "" },
 		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].OrgnlEndToEndID = "" },
@@ -380,6 +423,7 @@ func TestValidationRuleViolations(t *testing.T) {
 		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].OrgnlUETR = "bad" },
 		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].RtrdIntrBkSttlmAmt = iso20022.NewEUR(0) },
 		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].RtrRsnInf.Reason.Code = "BAD" },
+		func(d *iso20022.Pacs004Document) { d.Body.TxInf[0].RtrRsnInf.AdditionalInfo = strings.Repeat("a", 106) },
 	}
 	for i, mutate := range p4Mutations {
 		d := samplePacs004()
@@ -421,6 +465,9 @@ func TestValidationRuleViolations(t *testing.T) {
 		func(d *iso20022.Camt056Document) { d.Body.Undrlyg.TxInf[0].OrgnlUETR = "bad" },
 		func(d *iso20022.Camt056Document) { d.Body.Undrlyg.TxInf[0].OrgnlIntrBkSttlmAmt = iso20022.NewEUR(0) },
 		func(d *iso20022.Camt056Document) { d.Body.Undrlyg.TxInf[0].CxlRsnInf.Reason.Code = "BAD" },
+		func(d *iso20022.Camt056Document) {
+			d.Body.Undrlyg.TxInf[0].CxlRsnInf.AdditionalInfo = strings.Repeat("a", 106)
+		},
 	}
 	for i, mutate := range c56Mutations {
 		d := sampleCamt056()
