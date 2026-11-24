@@ -1,11 +1,24 @@
-//! Core domain for EPC Verification of Payee (VoP).
-//!
-//! The matching engine (normalisation, legal forms, similarity scoring) is
-//! added in later iterations; this crate already defines the outcome codes
-//! exchanged with the payments core so both sides share a single contract.
+//! Core domain for EPC Verification of Payee (VoP): outcome codes,
+//! European UTF-8 Latin normalisation and legal-entity handling.
+
+pub mod legal;
+pub mod normalize;
+
+pub use legal::LegalForm;
+pub use normalize::{NormalizedName, fold_latin, normalize_name};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
+
+/// Distinguishes natural persons from legal entities during VoP matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartyType {
+    /// Individual account holder.
+    NaturalPerson,
+    /// Company, association or public entity.
+    LegalEntity,
+}
 
 /// Result of a payee name verification, using the EPC VoP API codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
