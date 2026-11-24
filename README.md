@@ -49,7 +49,7 @@ Built in phases, each feature in its own branch and pull request:
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Foundations: monorepo, CI, local environment | ✅ Done |
-| 1 | Double-entry ledger and ISO 20022 | ⏳ |
+| 1 | Double-entry ledger and ISO 20022 | ✅ Done |
 | 2 | VoP (Rust) and sanctions pre-screening | ⏳ |
 | 3 | Temporal, outbox/CDC, fraud and reconciliation | ⏳ |
 | 4 | Console | ⏳ |

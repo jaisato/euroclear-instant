@@ -49,7 +49,7 @@ Se construye por fases, con cada feature en su propia rama y pull request:
 | Fase | Alcance | Estado |
 |---|---|---|
 | 0 | Fundaciones: monorepo, CI, entorno local | ✅ Completada |
-| 1 | Ledger de doble entrada e ISO 20022 | ⏳ |
+| 1 | Ledger de doble entrada e ISO 20022 | ✅ Completada |
 | 2 | VoP (Rust) y cribado de sanciones | ⏳ |
 | 3 | Temporal, outbox/CDC, fraude y reconciliación | ⏳ |
 | 4 | Consola | ⏳ |
