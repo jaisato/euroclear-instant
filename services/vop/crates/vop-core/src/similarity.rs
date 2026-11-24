@@ -89,6 +89,8 @@ pub fn damerau_levenshtein_sim(a: &str, b: &str) -> f64 {
 }
 
 fn osa_distance(a: &[u8], b: &[u8]) -> usize {
+    // Keep the inner row sized to min(m, n) to bound scratch memory.
+    let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
     let m = a.len();
     let n = b.len();
     let mut prev2 = vec![0usize; n + 1];

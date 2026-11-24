@@ -42,6 +42,10 @@ pub struct MatchResult {
     pub reason: String,
 }
 
+/// Hard input bounds protecting the <5 ms SLA against O(N*M) CPU DoS.
+const MAX_QUERY_BYTES: usize = 256;
+const MAX_QUERY_TOKENS: usize = 32;
+
 /// Matches a payer-supplied `query_name` against `record` using `rules`.
 #[must_use]
 pub fn match_payee(
@@ -49,21 +53,33 @@ pub fn match_payee(
     record: &AccountHolderRecord,
     rules: &MatchingRules,
 ) -> MatchResult {
+    if query_name.len() > MAX_QUERY_BYTES {
+        return no_match(0.0, "input_too_long");
+    }
     let query = normalize_name(query_name, record.party_type);
     let legal = normalize_name(&record.legal_name, record.party_type);
 
-    // Non-Latin or blank names fold to ""; never treat empty == empty as MTCH.
+    // Non-Latin, blank or absurdly tokenised inputs never match.
     if query.core_tokens.is_empty() || legal.core_tokens.is_empty() {
         return no_match(0.0, "empty_after_normalisation");
+    }
+    if query.core_tokens.len() > MAX_QUERY_TOKENS {
+        return no_match(0.0, "input_too_long");
     }
 
     let mut best = score_candidate(&query, &legal, record.party_type, rules, false);
 
     if record.party_type == PartyType::LegalEntity {
         for trade in &record.trading_names {
-            let norm_trade = normalize_name(trade, PartyType::LegalEntity);
+            let mut norm_trade = normalize_name(trade, PartyType::LegalEntity);
             if norm_trade.core_tokens.is_empty() {
                 continue;
+            }
+            // Trading names normally omit the legal form; inherit the entity's
+            // legal form so conflicting suffixes ("Inditex S.L." vs "... S.A.")
+            // are flagged as CMTC instead of MTCH.
+            if norm_trade.legal_form.is_none() {
+                norm_trade.legal_form = legal.legal_form;
             }
             let cand = score_candidate(&query, &norm_trade, PartyType::LegalEntity, rules, true);
             if cand.score > best.score {
@@ -215,10 +231,13 @@ fn score_tokens(
     };
 
     // Detect Spanish omitted second surname / middle name:
-    // query has >= 2 tokens, strictly fewer than holder, and EVERY query token
-    // strongly matches a holder token (e.g. "Juan Garcia" vs "Juan Garcia Lopez").
-    let subset_omission =
-        q_tokens.len() >= 2 && q_tokens.len() < h_tokens.len() && min_query_token >= 0.88;
+    // query has >= 2 full tokens (no initial substitution), strictly fewer than holder,
+    // and EVERY query token strongly matches a holder token (e.g. "Juan Garcia" vs
+    // "Juan Garcia Lopez").
+    let subset_omission = !used_initial
+        && q_tokens.len() >= 2
+        && q_tokens.len() < h_tokens.len()
+        && min_query_token >= 0.88;
 
     let denom = if subset_omission {
         // Lightly penalise omitted trailing surname so it lands in CMTC rather than NMTC.
@@ -227,14 +246,7 @@ fn score_tokens(
         q_tokens.len().max(h_tokens.len()) as f64
     };
 
-    let mut score = matched_sum / denom;
-
-    // Anti-fraud guard: if any query token completely failed to match (e.g.
-    // "Pedro Garcia Lopez" vs "Juan Garcia Lopez", or "Iberia Tech" vs "Iberia Airways"),
-    // cap the token score below close_match_threshold so lookalike fraud is NMTC.
-    if min_query_token < 0.55 {
-        score = score.min(0.65);
-    }
+    let score = matched_sum / denom;
 
     TokenEval {
         score,
@@ -278,23 +290,32 @@ fn classify(
     party_type: PartyType,
     rules: &MatchingRules,
 ) -> MatchResult {
-    let (match_thr, close_thr, min_tok_thr) = match party_type {
+    let (match_thr, close_thr, min_tok_match, min_tok_close) = match party_type {
         PartyType::NaturalPerson => (
             rules.natural_person.match_threshold,
             rules.natural_person.close_match_threshold,
             rules.natural_person.min_token_score_for_match,
+            rules.natural_person.min_token_score_for_close,
         ),
         PartyType::LegalEntity => (
             rules.legal_entity.match_threshold,
             rules.legal_entity.close_match_threshold,
             rules.legal_entity.min_token_score_for_match,
+            rules.legal_entity.min_token_score_for_close,
         ),
     };
+
+    // Anti-fraud / anti-enumeration gate: if any query token failed to match
+    // (e.g. different first name or extra spoof word), refuse both MTCH and CMTC
+    // so the real account-holder name is never leaked.
+    if eval.min_query_token < min_tok_close {
+        return no_match(eval.score.min(close_thr - 0.05), "unmatched_query_token");
+    }
 
     // Initials, omitted surnames or conflicting legal forms require payer confirmation (CMTC).
     let force_close = eval.used_initial || eval.subset_omission || eval.legal_form_conflict;
 
-    if !force_close && eval.score >= match_thr && eval.min_query_token >= min_tok_thr {
+    if !force_close && eval.score >= match_thr && eval.min_query_token >= min_tok_match {
         let reason = if eval.via_trading_name {
             "trading_name_match"
         } else if eval.exact_core {
@@ -433,6 +454,14 @@ mod tests {
             close.suggested_name.as_deref(),
             Some("Industria de Diseño Textil, S.A.")
         );
+
+        // Conflicting legal form on trading name inherits entity's legal form -> CMTC.
+        let wrong_lf = match_payee("Inditex S.L.", &inditex, &r);
+        assert_eq!(wrong_lf.outcome, MatchOutcome::CloseMatch);
+        assert_eq!(
+            wrong_lf.suggested_name.as_deref(),
+            Some("Industria de Diseño Textil, S.A.")
+        );
     }
 
     #[test]
@@ -445,10 +474,18 @@ mod tests {
         assert_eq!(diff_first.outcome, MatchOutcome::NoMatch);
         assert_eq!(diff_first.suggested_name, None);
 
-        // Initial without surname anchor -> NMTC.
+        // Initial without surname anchor, or initial + omitted 2nd surname -> NMTC.
         let init_only = match_payee("J.", &holder, &r);
         assert_eq!(init_only.outcome, MatchOutcome::NoMatch);
-        assert_eq!(init_only.suggested_name, None);
+        let init_partial = match_payee("J. García", &holder, &r);
+        assert_eq!(init_partial.outcome, MatchOutcome::NoMatch);
+        assert_eq!(init_partial.suggested_name, None);
+
+        // Extra spoof token on a real company name -> NMTC (must not leak via CMTC).
+        let constr = company("Construcciones Ibéricas S.L.", &[]);
+        let extra_tok = match_payee("Construcciones Ibéricas Pay S.L.", &constr, &r);
+        assert_eq!(extra_tok.outcome, MatchOutcome::NoMatch);
+        assert_eq!(extra_tok.suggested_name, None);
 
         // Different company sharing a word -> NMTC.
         let iberia = company("Iberia Líneas Aéreas de España S.A.", &["Iberia"]);
@@ -460,5 +497,17 @@ mod tests {
         let greek = match_payee("Νίκος Παπαδόπουλος", &person("Γιώργος Κώστας"), &r);
         assert_eq!(greek.outcome, MatchOutcome::NoMatch);
         assert_eq!(greek.suggested_name, None);
+
+        // Oversized adversarial inputs rejected cleanly.
+        let huge = "A".repeat(300);
+        assert_eq!(
+            match_payee(&huge, &holder, &r).outcome,
+            MatchOutcome::NoMatch
+        );
+        let many_tokens = vec!["A"; 40].join(" ");
+        assert_eq!(
+            match_payee(&many_tokens, &holder, &r).outcome,
+            MatchOutcome::NoMatch
+        );
     }
 }

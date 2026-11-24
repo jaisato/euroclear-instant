@@ -31,6 +31,8 @@ pub struct NaturalPersonRules {
     pub initial_match_score: f64,
     /// Lowest per-token similarity allowed for a `MTCH` outcome.
     pub min_token_score_for_match: f64,
+    /// Lowest per-token similarity allowed for a `CMTC` outcome (anti-enumeration guard).
+    pub min_token_score_for_close: f64,
 }
 
 /// Thresholds for [`crate::PartyType::LegalEntity`].
@@ -44,6 +46,8 @@ pub struct LegalEntityRules {
     pub legal_form_mismatch_penalty: f64,
     /// Lowest per-token similarity allowed for a `MTCH` outcome.
     pub min_token_score_for_match: f64,
+    /// Lowest per-token similarity allowed for a `CMTC` outcome (anti-enumeration guard).
+    pub min_token_score_for_close: f64,
 }
 
 /// Weights combining the three similarity signals.
@@ -88,7 +92,7 @@ impl MatchingRules {
         Ok(rules)
     }
 
-    /// Checks threshold ordering and weight normalisation.
+    /// Checks threshold ordering, unit-interval bounds (rejecting NaN) and weight normalisation.
     pub fn validate(&self) -> Result<(), RulesError> {
         if self.version.trim().is_empty() {
             return Err(RulesError::Invalid("version must not be empty".into()));
@@ -103,15 +107,52 @@ impl MatchingRules {
             self.legal_entity.close_match_threshold,
             self.legal_entity.match_threshold,
         )?;
+        for (name, val) in [
+            (
+                "natural_person.initial_anchor_min_score",
+                self.natural_person.initial_anchor_min_score,
+            ),
+            (
+                "natural_person.initial_match_score",
+                self.natural_person.initial_match_score,
+            ),
+            (
+                "natural_person.min_token_score_for_match",
+                self.natural_person.min_token_score_for_match,
+            ),
+            (
+                "natural_person.min_token_score_for_close",
+                self.natural_person.min_token_score_for_close,
+            ),
+            (
+                "legal_entity.legal_form_mismatch_penalty",
+                self.legal_entity.legal_form_mismatch_penalty,
+            ),
+            (
+                "legal_entity.min_token_score_for_match",
+                self.legal_entity.min_token_score_for_match,
+            ),
+            (
+                "legal_entity.min_token_score_for_close",
+                self.legal_entity.min_token_score_for_close,
+            ),
+            ("weights.phonetic_bonus", self.weights.phonetic_bonus),
+        ] {
+            if !(0.0..=1.0).contains(&val) {
+                return Err(RulesError::Invalid(format!(
+                    "{name} must be in [0.0, 1.0] (got {val})"
+                )));
+            }
+        }
         let weight_sum =
             self.weights.token_set + self.weights.jaro_winkler + self.weights.damerau_levenshtein;
-        if self.weights.token_set < 0.0
-            || self.weights.jaro_winkler < 0.0
-            || self.weights.damerau_levenshtein < 0.0
-            || (weight_sum - 1.0).abs() > 1e-6
-        {
+        let weights_valid = (0.0..=1.0).contains(&self.weights.token_set)
+            && (0.0..=1.0).contains(&self.weights.jaro_winkler)
+            && (0.0..=1.0).contains(&self.weights.damerau_levenshtein)
+            && (weight_sum - 1.0).abs() <= 1e-6;
+        if !weights_valid {
             return Err(RulesError::Invalid(format!(
-                "weights must be non-negative and sum to 1.0 (got {weight_sum:.4})"
+                "weights must be finite, non-negative and sum to 1.0 (got {weight_sum:.4})"
             )));
         }
         Ok(())
@@ -157,5 +198,13 @@ mod tests {
         let mut bad_w = MatchingRules::embedded_default();
         bad_w.weights.token_set = 0.9;
         assert!(matches!(bad_w.validate(), Err(RulesError::Invalid(_))));
+
+        let mut nan_w = MatchingRules::embedded_default();
+        nan_w.weights.token_set = f64::NAN;
+        assert!(matches!(nan_w.validate(), Err(RulesError::Invalid(_))));
+
+        let mut neg_pen = MatchingRules::embedded_default();
+        neg_pen.legal_entity.legal_form_mismatch_penalty = -0.1;
+        assert!(matches!(neg_pen.validate(), Err(RulesError::Invalid(_))));
     }
 }

@@ -26,6 +26,7 @@ fn dataset_1000_pairs_meets_accuracy_and_latency_targets() {
     let mut positive_total = 0usize;
     let mut negative_total = 0usize;
     let mut false_match = 0usize;
+    let mut false_close = 0usize;
     let mut false_no_match = 0usize;
     let mut exact_agreement = 0usize;
     let mut latencies_ns = Vec::with_capacity(1000);
@@ -85,6 +86,12 @@ fn dataset_1000_pairs_meets_accuracy_and_latency_targets() {
                     "FALSE MTCH row {}: query={:?} holder={:?} score={:.3}",
                     cols[0], cols[3], cols[4], res.score
                 );
+            } else if res.outcome == MatchOutcome::CloseMatch {
+                false_close += 1;
+                eprintln!(
+                    "FALSE CMTC (leak!) row {}: query={:?} holder={:?} score={:.3}",
+                    cols[0], cols[3], cols[4], res.score
+                );
             }
         } else {
             positive_total += 1;
@@ -110,12 +117,16 @@ fn dataset_1000_pairs_meets_accuracy_and_latency_targets() {
     let false_mtch_pct = (false_match as f64 / negative_total as f64) * 100.0;
 
     eprintln!(
-        "VoP 1,000-pair eval: exact={exact_agreement}/{total} false_MTCH={false_match}/{negative_total} ({false_mtch_pct:.2}%) false_NMTC={false_no_match}/{positive_total} ({false_nmtc_pct:.2}%) p50={p50_us:.1}us p99={p99_us:.1}us"
+        "VoP 1,000-pair eval: exact={exact_agreement}/{total} false_MTCH={false_match}/{negative_total} ({false_mtch_pct:.2}%) false_CMTC={false_close}/{negative_total} false_NMTC={false_no_match}/{positive_total} ({false_nmtc_pct:.2}%) p50={p50_us:.1}us p99={p99_us:.1}us"
     );
 
     assert_eq!(
         false_match, 0,
         "fraud safety violated: false MTCH must be 0"
+    );
+    assert_eq!(
+        false_close, 0,
+        "anti-enumeration violated: false CMTC on NMTC rows must be 0"
     );
     assert!(
         false_nmtc_pct <= 2.0,
