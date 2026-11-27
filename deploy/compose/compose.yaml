@@ -177,10 +177,12 @@ services:
       APP_ENV: local
       HTTP_ADDR: :8080
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://ledger:${LEDGER_DB_PASSWORD:-ledger-local}@postgres:5432/ledger?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       VOP_SERVICE_URL: http://vop-service:8081
     ports: ["${BIND_ADDR:-127.0.0.1}:${PAYMENTS_API_PORT:-28080}:8080"]
     depends_on:
+      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       vop-service: { condition: service_started }
 
@@ -195,6 +197,24 @@ services:
       HTTP_ADDR: :8081
       RUST_LOG: ${RUST_LOG:-info}
     ports: ["${BIND_ADDR:-127.0.0.1}:${VOP_PORT:-28081}:8081"]
+
+  sanctions-screener:
+    profiles: [apps]
+    build:
+      context: ../../services/vop
+    image: euroclear-instant/vop-service:local
+    entrypoint: ["/app/sanctions-screener"]
+    environment:
+      DATABASE_URL: postgres://ledger:${LEDGER_DB_PASSWORD:-ledger-local}@postgres:5432/ledger?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      RUST_LOG: ${RUST_LOG:-info}
+    healthcheck:
+      disable: true
+    depends_on:
+      payments-api: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      vop-service: { condition: service_started }
+    restart: "no"
 
   console:
     <<: *restart
