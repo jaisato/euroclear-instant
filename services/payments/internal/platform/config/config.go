@@ -33,6 +33,7 @@ type Config struct {
 	RedisURL          string
 	VOPServiceURL     string
 	VOPTimeout        time.Duration
+	BankSimulatorURL  string
 	TemporalAddress   string
 	TemporalNamespace string
 	TemporalTaskQueue string
@@ -59,6 +60,7 @@ func Load(service string, getenv Getenv) (Config, error) {
 		RedisURL:          strings.TrimSpace(getenv("REDIS_URL")),
 		VOPServiceURL:     strings.TrimSpace(getenv("VOP_SERVICE_URL")),
 		VOPTimeout:        DefaultVOPTimeout,
+		BankSimulatorURL:  strings.TrimSpace(getenv("BANK_SIMULATOR_URL")),
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: valueOr(getenv("TEMPORAL_NAMESPACE"), DefaultTemporalNamespace),
 		TemporalTaskQueue: valueOr(getenv("TEMPORAL_TASK_QUEUE"), DefaultTemporalTaskQueue),
@@ -77,6 +79,13 @@ func Load(service string, getenv Getenv) (Config, error) {
 		u, err := url.Parse(cfg.VOPServiceURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return Config{}, errors.New("config: invalid VOP_SERVICE_URL: must be an http(s) URL with host")
+		}
+	}
+
+	if cfg.BankSimulatorURL != "" {
+		u, err := url.Parse(cfg.BankSimulatorURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, errors.New("config: invalid BANK_SIMULATOR_URL: must be an http(s) URL with host")
 		}
 	}
 

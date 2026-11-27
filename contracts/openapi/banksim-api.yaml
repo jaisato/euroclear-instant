@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: EuroClear Instant — Receiving-PSP Bank Simulator API
+  version: 0.1.0
+  description: >
+    Simulated SEPA Instant receiving PSP accepting ISO 20022 XML messages
+    (pacs.008, pacs.028, pacs.004, camt.056), serving camt.053 settlement
+    statements, and exposing a deterministic runtime fault-injection control API.
+paths:
+  /livez:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service process is alive
+  /readyz:
+    get:
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service is ready to accept ISO 20022 traffic
+  /iso20022/pacs008:
+    post:
+      summary: Receive SEPA Instant credit transfer (pacs.008.001.08)
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: "ISO 20022 pacs.002.001.10 status report (ACCP or RJCT)"
+          content:
+            application/xml:
+              schema:
+                type: string
+        "400":
+          description: Malformed or rule-violating pacs.008 XML
+        "503":
+          description: Simulated response drop or network partition
+  /iso20022/pacs028:
+    post:
+      summary: Payment status inquiry (pacs.028.001.03)
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: "ISO 20022 pacs.002.001.10 status report reflecting persisted UETR truth"
+          content:
+            application/xml:
+              schema:
+                type: string
+  /iso20022/pacs004:
+    post:
+      summary: Receive late-acceptance payment return (pacs.004.001.09)
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "202":
+          description: Return request accepted
+  /iso20022/camt056:
+    post:
+      summary: Receive payment recall / cancellation request (camt.056.001.08)
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "202":
+          description: Recall request accepted
+  /iso20022/camt053:
+    get:
+      summary: Settlement statement of all ACCP transfers for reconciliation
+      responses:
+        "200":
+          description: "JSON camt.053 settlement statement"
+  /admin/faults:
+    get:
+      summary: Read active fault-injection policy
+      responses:
+        "200":
+          description: Current fault policy
+    put:
+      summary: Replace active fault-injection policy at runtime
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FaultPolicy"
+      responses:
+        "200":
+          description: Updated fault policy
+        "400":
+          description: Invalid fault policy
+  /admin/reset:
+    post:
+      summary: Clear all recorded transfers and restore default accept policy
+      responses:
+        "200":
+          description: Reset policy state
+components:
+  schemas:
+    FaultRule:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [accept, reject, delay, timeout_12s, drop, duplicate_ack, partition]
+        latency_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+        reject_code:
+          type: string
+          pattern: "^[A-Z0-9]{4}$"
+        failure_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+    FaultPolicy:
+      allOf:
+        - $ref: "#/components/schemas/FaultRule"
+        - type: object
+          properties:
+            seed:
+              type: integer
+            by_bic:
+              type: object
+              additionalProperties:
+                $ref: "#/components/schemas/FaultRule"

@@ -42,6 +42,7 @@ func TestLoadOverrides(t *testing.T) {
 		"REDIS_URL":           " redis://redis:6379/0 ",
 		"VOP_SERVICE_URL":     " http://vop-service:8081 ",
 		"VOP_TIMEOUT":         "450ms",
+		"BANK_SIMULATOR_URL":  " http://bank-simulator:8080 ",
 		"TEMPORAL_ADDRESS":    " temporal:7233 ",
 		"TEMPORAL_NAMESPACE":  " sctinst ",
 		"TEMPORAL_TASK_QUEUE": " custom-q ",
@@ -52,7 +53,7 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.BankSimulatorURL != "http://bank-simulator:8080" || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
 		t.Fatalf("unexpected overrides: %+v", cfg)
 	}
 	if cfg.VOPTimeout != 450*time.Millisecond {
@@ -77,6 +78,7 @@ func TestLoadErrors(t *testing.T) {
 		"non-positive timeout":      {service: "svc", vars: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, wantErr: "invalid SHUTDOWN_TIMEOUT"},
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
 		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
+		"invalid bank sim url":      {service: "svc", vars: map[string]string{"BANK_SIMULATOR_URL": "ftp://bank:8080"}, wantErr: "invalid BANK_SIMULATOR_URL"},
 		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid redis url scheme":  {service: "svc", vars: map[string]string{"REDIS_URL": "http://redis:6379"}, wantErr: "invalid REDIS_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},

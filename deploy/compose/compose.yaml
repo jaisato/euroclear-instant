@@ -199,6 +199,40 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     ports: ["${BIND_ADDR:-127.0.0.1}:${VOP_PORT:-28081}:8081"]
 
+  bank-simulator:
+    <<: *restart
+    profiles: [apps]
+    build:
+      context: ../../services/payments
+      args: { CMD: banksim }
+    image: euroclear-instant/bank-simulator:local
+    environment:
+      APP_ENV: local
+      HTTP_ADDR: :8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports: ["${BIND_ADDR:-127.0.0.1}:${BANK_SIMULATOR_PORT:-28082}:8080"]
+
+  payments-worker:
+    <<: *restart
+    profiles: [apps]
+    build:
+      context: ../../services/payments
+      args: { CMD: worker }
+    image: euroclear-instant/payments-worker:local
+    environment:
+      APP_ENV: local
+      HTTP_ADDR: :8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://ledger:${LEDGER_DB_PASSWORD:-ledger-local}@postgres:5432/ledger?sslmode=disable
+      TEMPORAL_ADDRESS: passthrough:///temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-payments}
+      BANK_SIMULATOR_URL: http://bank-simulator:8080
+    ports: ["${BIND_ADDR:-127.0.0.1}:${PAYMENTS_WORKER_PORT:-28083}:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      temporal-namespace: { condition: service_completed_successfully }
+      bank-simulator: { condition: service_healthy }
+
   sanctions-screener:
     profiles: [jobs]
     build:

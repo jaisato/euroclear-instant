@@ -16,6 +16,7 @@ import (
 	tlog "go.temporal.io/sdk/log"
 	sdkworker "go.temporal.io/sdk/worker"
 
+	"github.com/jaisato/euroclear-instant/services/payments/internal/bankclient"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
@@ -110,6 +111,10 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 	if tClient != nil {
 		defer tClient.Close()
+	}
+
+	if psp == nil && cfg.BankSimulatorURL != "" {
+		psp = bankclient.New(cfg.BankSimulatorURL, 0)
 	}
 
 	svc := payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())

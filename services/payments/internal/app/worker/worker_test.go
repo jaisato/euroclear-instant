@@ -111,6 +111,8 @@ func TestRunRegistersWorkflowActivitiesServesHealthAndShutsDown(t *testing.T) {
 				return dsn
 			case "TEMPORAL_ADDRESS":
 				return "passthrough:///temporal:7233"
+			case "BANK_SIMULATOR_URL":
+				return "http://bank-simulator:8080"
 			case "SHUTDOWN_TIMEOUT":
 				return "12s"
 			default:
