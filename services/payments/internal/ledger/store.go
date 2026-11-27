@@ -243,109 +243,160 @@ func CreateHoldTx(ctx context.Context, tx pgx.Tx, p CreateHoldParams) (Hold, err
 // SettleHold finalises an active hold by debiting the debtor's held bucket and
 // crediting the creditor's available bucket, emitting PaymentSettled atomically.
 func (s *Store) SettleHold(ctx context.Context, p SettleHoldParams) (Hold, error) {
-	if p.PaymentID == uuid.Nil || p.CreditorAccountID == uuid.Nil {
-		return Hold{}, fmt.Errorf("%w: payment_id and creditor_account_id are required", ErrInvalidInput)
+	if err := validateSettleHoldParams(p); err != nil {
+		return Hold{}, err
 	}
-	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
-		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	var resolved Hold
+	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		h, err := SettleHoldTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		resolved = h
+		return nil
+	})
+	if err != nil {
+		return Hold{}, err
+	}
+	return resolved, nil
+}
+
+// SettleHoldTx is the transaction-scoped variant of SettleHold for callers
+// that update domain tables (e.g. payments.status) in the same ACID transaction.
+func SettleHoldTx(ctx context.Context, tx pgx.Tx, p SettleHoldParams) (Hold, error) {
+	if err := validateSettleHoldParams(p); err != nil {
+		return Hold{}, err
 	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
 		desc = "SEPA Instant settlement"
 	}
-	return s.resolveHold(ctx, p.PaymentID, HoldStatusSettled, p.CreditorAccountID, "settle:", desc, "PaymentSettled", p.TraceParent, p.Payload)
+	return resolveHoldTx(ctx, tx, p.PaymentID, HoldStatusSettled, p.CreditorAccountID, "settle:", desc, "PaymentSettled", p.TraceParent, p.Payload)
+}
+
+func validateSettleHoldParams(p SettleHoldParams) error {
+	if p.PaymentID == uuid.Nil || p.CreditorAccountID == uuid.Nil {
+		return fmt.Errorf("%w: payment_id and creditor_account_id are required", ErrInvalidInput)
+	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
+	return nil
 }
 
 // ReleaseHold compensates an active hold (timeout or rejection) by moving funds
 // back from held to available on the debtor account and emitting PaymentReverted.
 func (s *Store) ReleaseHold(ctx context.Context, p ReleaseHoldParams) (Hold, error) {
-	if p.PaymentID == uuid.Nil {
-		return Hold{}, fmt.Errorf("%w: payment_id is required", ErrInvalidInput)
+	if err := validateReleaseHoldParams(p); err != nil {
+		return Hold{}, err
 	}
-	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
-		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	var resolved Hold
+	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		h, err := ReleaseHoldTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		resolved = h
+		return nil
+	})
+	if err != nil {
+		return Hold{}, err
+	}
+	return resolved, nil
+}
+
+// ReleaseHoldTx is the transaction-scoped variant of ReleaseHold for callers
+// that update domain tables (e.g. payments.status) in the same ACID transaction.
+func ReleaseHoldTx(ctx context.Context, tx pgx.Tx, p ReleaseHoldParams) (Hold, error) {
+	if err := validateReleaseHoldParams(p); err != nil {
+		return Hold{}, err
 	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
 		desc = "SEPA Instant hold release"
 	}
-	return s.resolveHold(ctx, p.PaymentID, HoldStatusReleased, uuid.Nil, "release:", desc, "PaymentReverted", p.TraceParent, p.Payload)
+	return resolveHoldTx(ctx, tx, p.PaymentID, HoldStatusReleased, uuid.Nil, "release:", desc, "PaymentReverted", p.TraceParent, p.Payload)
 }
 
-func (s *Store) resolveHold(
+func validateReleaseHoldParams(p ReleaseHoldParams) error {
+	if p.PaymentID == uuid.Nil {
+		return fmt.Errorf("%w: payment_id is required", ErrInvalidInput)
+	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
+	return nil
+}
+
+func resolveHoldTx(
 	ctx context.Context,
+	tx pgx.Tx,
 	paymentID uuid.UUID,
 	targetStatus HoldStatus,
 	creditorAccountID uuid.UUID,
 	refPrefix, desc, eventType, traceParent string,
 	payload json.RawMessage,
 ) (Hold, error) {
-	var resolved Hold
-	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		var h Hold
-		// Lock order is always holds -> sorted account_heads, which cannot
-		// deadlock with PostJournal or CreateHold.
-		err := tx.QueryRow(ctx, `
-			SELECT id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
-			  FROM holds
-			 WHERE payment_id = $1
-			   FOR UPDATE
-		`, paymentID).Scan(
-			&h.ID, &h.PaymentID, &h.AccountID, &h.AmountMinor,
-			&h.Status, &h.HoldJournalID, &h.ResolutionJournalID,
-			&h.CreatedAt, &h.ResolvedAt,
-		)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: %s", ErrHoldNotFound, paymentID)
-		}
-		if err != nil {
-			return fmt.Errorf("ledger: load hold: %w", err)
-		}
-		if h.Status != HoldStatusActive {
-			return fmt.Errorf("%w: status=%s", ErrHoldAlreadyResolved, h.Status)
-		}
+	var h Hold
+	// Lock order is always holds -> sorted account_heads, which cannot
+	// deadlock with PostJournal or CreateHold.
+	err := tx.QueryRow(ctx, `
+		SELECT id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
+		  FROM holds
+		 WHERE payment_id = $1
+		   FOR UPDATE
+	`, paymentID).Scan(
+		&h.ID, &h.PaymentID, &h.AccountID, &h.AmountMinor,
+		&h.Status, &h.HoldJournalID, &h.ResolutionJournalID,
+		&h.CreatedAt, &h.ResolvedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Hold{}, fmt.Errorf("%w: %s", ErrHoldNotFound, paymentID)
+	}
+	if err != nil {
+		return Hold{}, fmt.Errorf("ledger: load hold: %w", err)
+	}
+	if h.Status != HoldStatusActive {
+		return Hold{}, fmt.Errorf("%w: status=%s", ErrHoldAlreadyResolved, h.Status)
+	}
 
-		creditAccount := creditorAccountID
-		if targetStatus == HoldStatusReleased {
-			creditAccount = h.AccountID
-		}
+	creditAccount := creditorAccountID
+	if targetStatus == HoldStatusReleased {
+		creditAccount = h.AccountID
+	}
 
-		journal, err := postJournalTx(ctx, tx, JournalInput{
-			Reference:   refPrefix + paymentID.String(),
-			Description: desc,
-			Postings: []PostingInput{
-				{AccountID: h.AccountID, AmountMinor: -h.AmountMinor, Bucket: BucketHeld},
-				{AccountID: creditAccount, AmountMinor: h.AmountMinor, Bucket: BucketAvailable},
-			},
-			Outbox: []OutboxEvent{{
-				AggregateType: "payment",
-				AggregateID:   paymentID.String(),
-				EventType:     eventType,
-				Payload:       defaultJSON(payload),
-				TraceParent:   traceParent,
-			}},
-		})
-		if err != nil {
-			return err
-		}
-
-		err = tx.QueryRow(ctx, `
-			UPDATE holds
-			   SET status = $2, resolution_journal_id = $3, resolved_at = now()
-			 WHERE id = $1 AND status = 'active'
-			RETURNING id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
-		`, h.ID, targetStatus, journal.ID).Scan(
-			&resolved.ID, &resolved.PaymentID, &resolved.AccountID, &resolved.AmountMinor,
-			&resolved.Status, &resolved.HoldJournalID, &resolved.ResolutionJournalID,
-			&resolved.CreatedAt, &resolved.ResolvedAt,
-		)
-		if err != nil {
-			return fmt.Errorf("ledger: update hold: %w", err)
-		}
-		return nil
+	journal, err := postJournalTx(ctx, tx, JournalInput{
+		Reference:   refPrefix + paymentID.String(),
+		Description: desc,
+		Postings: []PostingInput{
+			{AccountID: h.AccountID, AmountMinor: -h.AmountMinor, Bucket: BucketHeld},
+			{AccountID: creditAccount, AmountMinor: h.AmountMinor, Bucket: BucketAvailable},
+		},
+		Outbox: []OutboxEvent{{
+			AggregateType: "payment",
+			AggregateID:   paymentID.String(),
+			EventType:     eventType,
+			Payload:       defaultJSON(payload),
+			TraceParent:   traceParent,
+		}},
 	})
 	if err != nil {
 		return Hold{}, err
+	}
+
+	var resolved Hold
+	err = tx.QueryRow(ctx, `
+		UPDATE holds
+		   SET status = $2, resolution_journal_id = $3, resolved_at = now()
+		 WHERE id = $1 AND status = 'active'
+		RETURNING id, payment_id, account_id, amount_minor, status, hold_journal_id, resolution_journal_id, created_at, resolved_at
+	`, h.ID, targetStatus, journal.ID).Scan(
+		&resolved.ID, &resolved.PaymentID, &resolved.AccountID, &resolved.AmountMinor,
+		&resolved.Status, &resolved.HoldJournalID, &resolved.ResolutionJournalID,
+		&resolved.CreatedAt, &resolved.ResolvedAt,
+	)
+	if err != nil {
+		return Hold{}, fmt.Errorf("ledger: update hold: %w", err)
 	}
 	return resolved, nil
 }
@@ -723,6 +774,17 @@ func loadAccountHeadsTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uu
 		heads[h.AccountID] = h
 	}
 	return heads, rows.Err()
+}
+
+// InsertOutboxTx inserts an outbox event within an existing PostgreSQL transaction.
+func InsertOutboxTx(ctx context.Context, tx pgx.Tx, ev OutboxEvent) error {
+	if strings.TrimSpace(ev.AggregateType) == "" || strings.TrimSpace(ev.AggregateID) == "" || strings.TrimSpace(ev.EventType) == "" {
+		return fmt.Errorf("%w: outbox aggregate_type, aggregate_id and event_type are required", ErrInvalidInput)
+	}
+	if len(ev.Payload) > 0 && !json.Valid(ev.Payload) {
+		return fmt.Errorf("%w: outbox payload must be valid JSON", ErrInvalidInput)
+	}
+	return insertOutboxTx(ctx, tx, ev)
 }
 
 func insertOutboxTx(ctx context.Context, tx pgx.Tx, ev OutboxEvent) error {

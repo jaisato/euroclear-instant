@@ -389,3 +389,134 @@ func TestInitiateSanctionsScreeningDecisions(t *testing.T) {
 		t.Fatalf("expected only 1 hold (1000 minor), got held=%d", head.HeldMinor)
 	}
 }
+
+func TestPaymentLifecycleTransitionsIdempotencyAndGuards(t *testing.T) {
+	ctx := context.Background()
+	svc, ls, debtor := newServiceFixture(t)
+
+	settlement, err := ls.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES6621000418401234567891", BIC: "CAIXESBBXXX", HolderName: "SCT Inst Clearing",
+		Kind: ledger.AccountKindSettlement, AllowNegative: true,
+	})
+	if err != nil {
+		t.Fatalf("create settlement: %v", err)
+	}
+
+	initiate := func(e2e, key string, amt int64) payments.Payment {
+		res, err := svc.Initiate(ctx, key, "", payments.CreateRequest{
+			DebtorAccountID: debtor.ID,
+			CreditorIBAN:    "DE89370400440532013000",
+			CreditorBIC:     "COBADEFFXXX",
+			CreditorName:    "Bob",
+			AmountMinor:     amt,
+			EndToEndID:      e2e,
+		})
+		if err != nil {
+			t.Fatalf("initiate %s: %v", e2e, err)
+		}
+		var p payments.Payment
+		if err := json.Unmarshal(res.Body, &p); err != nil {
+			t.Fatalf("unmarshal %s: %v", e2e, err)
+		}
+		return p
+	}
+
+	// 1. reserved -> uncertain (idempotent) -> settled (idempotent); cannot revert or downgrade.
+	p1 := initiate("E2E-LIFE-1", "k-life-1", 4_000)
+	u1, err := svc.MarkUncertain(ctx, p1.ID, "TM01", "")
+	if err != nil || u1.Status != payments.StatusUncertain {
+		t.Fatalf("MarkUncertain = %+v %v", u1, err)
+	}
+	u1Again, err := svc.MarkUncertain(ctx, p1.ID, "TM01", "")
+	if err != nil || u1Again.Status != payments.StatusUncertain {
+		t.Fatalf("idempotent MarkUncertain = %+v %v", u1Again, err)
+	}
+	s1, err := svc.SettlePayment(ctx, p1.ID, settlement.ID, "ACCP", "")
+	if err != nil || s1.Status != payments.StatusSettled {
+		t.Fatalf("SettlePayment = %+v %v", s1, err)
+	}
+	s1Again, err := svc.SettlePayment(ctx, p1.ID, settlement.ID, "ACCP", "")
+	if err != nil || s1Again.Status != payments.StatusSettled {
+		t.Fatalf("idempotent SettlePayment = %+v %v", s1Again, err)
+	}
+	if _, err := svc.RevertPayment(ctx, p1.ID, "RJCT", ""); !errors.Is(err, payments.ErrInvalidTransition) {
+		t.Fatalf("revert settled = %v, want ErrInvalidTransition", err)
+	}
+	if _, err := svc.MarkUncertain(ctx, p1.ID, "TM01", ""); !errors.Is(err, payments.ErrInvalidTransition) {
+		t.Fatalf("uncertain settled = %v, want ErrInvalidTransition", err)
+	}
+
+	// 2. reserved -> reverted (idempotent); cannot settle or mark uncertain.
+	p2 := initiate("E2E-LIFE-2", "k-life-2", 6_000)
+	r2, err := svc.RevertPayment(ctx, p2.ID, "AC04", "")
+	if err != nil || r2.Status != payments.StatusReverted {
+		t.Fatalf("RevertPayment = %+v %v", r2, err)
+	}
+	r2Again, err := svc.RevertPayment(ctx, p2.ID, "AC04", "")
+	if err != nil || r2Again.Status != payments.StatusReverted {
+		t.Fatalf("idempotent RevertPayment = %+v %v", r2Again, err)
+	}
+	if _, err := svc.SettlePayment(ctx, p2.ID, settlement.ID, "ACCP", ""); !errors.Is(err, payments.ErrInvalidTransition) {
+		t.Fatalf("settle reverted = %v, want ErrInvalidTransition", err)
+	}
+	if _, err := svc.MarkUncertain(ctx, p2.ID, "TM01", ""); !errors.Is(err, payments.ErrInvalidTransition) {
+		t.Fatalf("uncertain reverted = %v, want ErrInvalidTransition", err)
+	}
+
+	// 2b. reserved -> uncertain -> reverted (pacs.028 resolved RJCT).
+	p3 := initiate("E2E-LIFE-3", "k-life-3", 2_500)
+	if _, err := svc.MarkUncertain(ctx, p3.ID, "TM01", "00-trace-3"); err != nil {
+		t.Fatalf("MarkUncertain p3 = %v", err)
+	}
+	if r3, err := svc.RevertPayment(ctx, p3.ID, "RJCT", "00-trace-3"); err != nil || r3.Status != payments.StatusReverted {
+		t.Fatalf("RevertPayment p3 = %+v %v", r3, err)
+	}
+
+	// Verify outbox events were recorded once per transition (not duplicated on retries).
+	outboxEvents, err := ls.ListOutbox(ctx, 50)
+	if err != nil {
+		t.Fatalf("list outbox: %v", err)
+	}
+	counts := map[string]int{}
+	for _, ev := range outboxEvents {
+		if ev.AggregateID == p1.ID.String() || ev.AggregateID == p2.ID.String() || ev.AggregateID == p3.ID.String() {
+			counts[ev.AggregateID+":"+ev.EventType]++
+		}
+	}
+	for _, key := range []string{
+		p1.ID.String() + ":PaymentUncertain",
+		p1.ID.String() + ":PaymentSettled",
+		p2.ID.String() + ":PaymentReverted",
+		p3.ID.String() + ":PaymentUncertain",
+		p3.ID.String() + ":PaymentReverted",
+	} {
+		if counts[key] != 1 {
+			t.Fatalf("outbox count[%s] = %d, want 1", key, counts[key])
+		}
+	}
+
+	// 3. Input validation and not-found checks.
+	if _, err := svc.SettlePayment(ctx, uuid.Nil, settlement.ID, "", ""); !errors.Is(err, payments.ErrValidation) {
+		t.Fatalf("nil id settle = %v", err)
+	}
+	if _, err := svc.RevertPayment(ctx, uuid.Nil, "", ""); !errors.Is(err, payments.ErrValidation) {
+		t.Fatalf("nil id revert = %v", err)
+	}
+	if _, err := svc.MarkUncertain(ctx, uuid.Nil, "", ""); !errors.Is(err, payments.ErrValidation) {
+		t.Fatalf("nil id uncertain = %v", err)
+	}
+	if _, err := svc.SettlePayment(ctx, uuid.New(), settlement.ID, "", ""); !errors.Is(err, payments.ErrPaymentNotFound) {
+		t.Fatalf("missing settle = %v", err)
+	}
+
+	// Verify accounting invariants: debtor started at 50,000, paid 4,000, reverted 6,000 -> 46,000 avail, 0 held.
+	_, dHead, _ := ls.GetAccount(ctx, debtor.ID)
+	_, sHead, _ := ls.GetAccount(ctx, settlement.ID)
+	if dHead.AvailableMinor != 46_000 || dHead.HeldMinor != 0 || sHead.AvailableMinor != 4_000 {
+		t.Fatalf("balances mismatch: debtor=%+v settlement=%+v", dHead, sHead)
+	}
+	report, err := ls.VerifyInvariants(ctx)
+	if err != nil || !report.OK() {
+		t.Fatalf("invariants failed: %+v %v", report, err)
+	}
+}
