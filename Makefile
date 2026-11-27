@@ -118,7 +118,7 @@ smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
 	./scripts/smoke.sh $(if $(OBS),--with-obs,)
 
 sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
-	$(COMPOSE) --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
+	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
 
 ##@ Build
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)

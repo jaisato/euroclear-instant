@@ -68,7 +68,7 @@ if [[ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc 'show wal_level'
 else
   fail "postgres wal_level is not logical"
 fi
-if "${COMPOSE[@]}" --profile jobs run --rm --no-deps sanctions-screener >/dev/null; then
+if "${COMPOSE[@]}" --profile infra --profile apps --profile jobs run --rm --no-deps sanctions-screener >/dev/null; then
   sanc_runs="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d ledger -tAc \
     "select count(*) from sanctions_runs where status in ('completed','skipped')" || true)"
   if [[ "${sanc_runs}" =~ ^[1-9][0-9]*$ ]]; then
