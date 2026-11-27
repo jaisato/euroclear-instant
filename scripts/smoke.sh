@@ -68,12 +68,16 @@ if [[ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc 'show wal_level'
 else
   fail "postgres wal_level is not logical"
 fi
-sanc_runs="$("${COMPOSE[@]}" exec -T postgres psql -U ledger -d ledger -tAc \
-  "select count(*) from sanctions_runs where status in ('completed','skipped')" 2>/dev/null || echo 0)"
-if [[ "${sanc_runs}" =~ ^[1-9][0-9]*$ ]]; then
-  pass "sanctions-screener audit recorded (${sanc_runs} run(s))"
+if "${COMPOSE[@]}" --profile jobs run --rm --no-deps sanctions-screener >/dev/null 2>&1; then
+  sanc_runs="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d ledger -tAc \
+    "select count(*) from sanctions_runs where status in ('completed','skipped')" 2>/dev/null || echo 0)"
+  if [[ "${sanc_runs}" =~ ^[1-9][0-9]*$ ]]; then
+    pass "sanctions-screener batch run & audit (${sanc_runs} run(s))"
+  else
+    fail "sanctions-screener audit missing (got '${sanc_runs}')"
+  fi
 else
-  fail "sanctions-screener audit missing (got '${sanc_runs}')"
+  fail "sanctions-screener execution failed"
 fi
 if [[ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" == "PONG" ]]; then pass "redis PING"; else fail "redis PING"; fi
 rp_health="$("${COMPOSE[@]}" exec -T redpanda rpk cluster health || true)"
