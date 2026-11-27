@@ -243,6 +243,9 @@ func CreateHoldTx(ctx context.Context, tx pgx.Tx, p CreateHoldParams) (Hold, err
 // SettleHold finalises an active hold by debiting the debtor's held bucket and
 // crediting the creditor's available bucket, emitting PaymentSettled atomically.
 func (s *Store) SettleHold(ctx context.Context, p SettleHoldParams) (Hold, error) {
+	if err := validateSettleHoldParams(p); err != nil {
+		return Hold{}, err
+	}
 	var resolved Hold
 	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		h, err := SettleHoldTx(ctx, tx, p)
@@ -261,11 +264,8 @@ func (s *Store) SettleHold(ctx context.Context, p SettleHoldParams) (Hold, error
 // SettleHoldTx is the transaction-scoped variant of SettleHold for callers
 // that update domain tables (e.g. payments.status) in the same ACID transaction.
 func SettleHoldTx(ctx context.Context, tx pgx.Tx, p SettleHoldParams) (Hold, error) {
-	if p.PaymentID == uuid.Nil || p.CreditorAccountID == uuid.Nil {
-		return Hold{}, fmt.Errorf("%w: payment_id and creditor_account_id are required", ErrInvalidInput)
-	}
-	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
-		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	if err := validateSettleHoldParams(p); err != nil {
+		return Hold{}, err
 	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
@@ -274,9 +274,22 @@ func SettleHoldTx(ctx context.Context, tx pgx.Tx, p SettleHoldParams) (Hold, err
 	return resolveHoldTx(ctx, tx, p.PaymentID, HoldStatusSettled, p.CreditorAccountID, "settle:", desc, "PaymentSettled", p.TraceParent, p.Payload)
 }
 
+func validateSettleHoldParams(p SettleHoldParams) error {
+	if p.PaymentID == uuid.Nil || p.CreditorAccountID == uuid.Nil {
+		return fmt.Errorf("%w: payment_id and creditor_account_id are required", ErrInvalidInput)
+	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
+	return nil
+}
+
 // ReleaseHold compensates an active hold (timeout or rejection) by moving funds
 // back from held to available on the debtor account and emitting PaymentReverted.
 func (s *Store) ReleaseHold(ctx context.Context, p ReleaseHoldParams) (Hold, error) {
+	if err := validateReleaseHoldParams(p); err != nil {
+		return Hold{}, err
+	}
 	var resolved Hold
 	err := s.withRetry(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		h, err := ReleaseHoldTx(ctx, tx, p)
@@ -295,17 +308,24 @@ func (s *Store) ReleaseHold(ctx context.Context, p ReleaseHoldParams) (Hold, err
 // ReleaseHoldTx is the transaction-scoped variant of ReleaseHold for callers
 // that update domain tables (e.g. payments.status) in the same ACID transaction.
 func ReleaseHoldTx(ctx context.Context, tx pgx.Tx, p ReleaseHoldParams) (Hold, error) {
-	if p.PaymentID == uuid.Nil {
-		return Hold{}, fmt.Errorf("%w: payment_id is required", ErrInvalidInput)
-	}
-	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
-		return Hold{}, fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	if err := validateReleaseHoldParams(p); err != nil {
+		return Hold{}, err
 	}
 	desc := strings.TrimSpace(p.Description)
 	if desc == "" {
 		desc = "SEPA Instant hold release"
 	}
 	return resolveHoldTx(ctx, tx, p.PaymentID, HoldStatusReleased, uuid.Nil, "release:", desc, "PaymentReverted", p.TraceParent, p.Payload)
+}
+
+func validateReleaseHoldParams(p ReleaseHoldParams) error {
+	if p.PaymentID == uuid.Nil {
+		return fmt.Errorf("%w: payment_id is required", ErrInvalidInput)
+	}
+	if len(p.Payload) > 0 && !json.Valid(p.Payload) {
+		return fmt.Errorf("%w: payload must be valid JSON", ErrInvalidInput)
+	}
+	return nil
 }
 
 func resolveHoldTx(

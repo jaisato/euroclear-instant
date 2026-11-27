@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -34,13 +36,17 @@ func NewStarter(exec Executor, taskQueue string) *Starter {
 }
 
 // StartPayment launches SCTInstPayment with deterministic WorkflowID
-// ID(in.DebtorBIC, in.EndToEndID) and RejectDuplicate reuse policy.
-// Already-started duplicates are treated as idempotent success.
+// ID(in.DebtorBIC, in.DebtorAccountID, in.EndToEndID) and RejectDuplicate
+// reuse policy. Already-started duplicates are treated as idempotent success.
 func (s *Starter) StartPayment(ctx context.Context, in PaymentInput) (string, error) {
 	if s.exec == nil {
 		return "", errors.New("workflow starter: temporal executor not configured")
 	}
-	wfID := ID(in.DebtorBIC, in.EndToEndID)
+	if in.PaymentID == uuid.Nil || in.UETR == uuid.Nil || in.DebtorAccountID == uuid.Nil ||
+		strings.TrimSpace(in.DebtorBIC) == "" || strings.TrimSpace(in.EndToEndID) == "" {
+		return "", errors.New("workflow starter: payment_id, uetr, debtor_account_id, debtor_bic, and end_to_end_id are required")
+	}
+	wfID := ID(in.DebtorBIC, in.DebtorAccountID, in.EndToEndID)
 	opts := client.StartWorkflowOptions{
 		ID:                    wfID,
 		TaskQueue:             s.taskQueue,

@@ -6,7 +6,9 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"go.temporal.io/sdk/temporal"
 
+	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 )
 
@@ -42,7 +44,7 @@ func NewActivities(store PaymentStateStore, psp PSPClient) *Activities {
 // never blindly retried on network failure.
 func (a *Activities) SendPacs008(ctx context.Context, req Pacs008Dispatch) (PSPDispatchResult, error) {
 	if a.psp == nil {
-		return PSPDispatchResult{}, errors.New("activities: PSP client not configured")
+		return PSPDispatchResult{}, temporal.NewNonRetryableApplicationError("activities: PSP client not configured", "CONFIG_ERROR", nil)
 	}
 	return a.psp.SendPacs008(ctx, req)
 }
@@ -51,7 +53,7 @@ func (a *Activities) SendPacs008(ctx context.Context, req Pacs008Dispatch) (PSPD
 // transfer (idempotent read-only pacs.028.001.03 inquiry).
 func (a *Activities) InquirePacs028(ctx context.Context, req Pacs028Inquiry) (PSPDispatchResult, error) {
 	if a.psp == nil {
-		return PSPDispatchResult{}, errors.New("activities: PSP client not configured")
+		return PSPDispatchResult{}, temporal.NewNonRetryableApplicationError("activities: PSP client not configured", "CONFIG_ERROR", nil)
 	}
 	return a.psp.InquirePacs028(ctx, req)
 }
@@ -60,7 +62,7 @@ func (a *Activities) InquirePacs028(ctx context.Context, req Pacs028Inquiry) (PS
 // late ACCP arrives after the 10 s SCT Inst SLA.
 func (a *Activities) SendPacs004Return(ctx context.Context, req Pacs004Return) error {
 	if a.psp == nil {
-		return errors.New("activities: PSP client not configured")
+		return temporal.NewNonRetryableApplicationError("activities: PSP client not configured", "CONFIG_ERROR", nil)
 	}
 	return a.psp.SendPacs004Return(ctx, req)
 }
@@ -69,10 +71,10 @@ func (a *Activities) SendPacs004Return(ctx context.Context, req Pacs004Return) e
 // settled (idempotent across activity retries).
 func (a *Activities) SettlePayment(ctx context.Context, in SettleInput) error {
 	if a.store == nil {
-		return errors.New("activities: payment state store not configured")
+		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
 	if _, err := a.store.SettlePayment(ctx, in.PaymentID, in.SettlementAccountID, in.Reason, in.TraceParent); err != nil {
-		return fmt.Errorf("activities: settle payment %s: %w", in.PaymentID, err)
+		return wrapLedgerActivityError("settle payment", in.PaymentID, err)
 	}
 	return nil
 }
@@ -81,10 +83,10 @@ func (a *Activities) SettlePayment(ctx context.Context, in SettleInput) error {
 // payment reverted (idempotent across activity retries).
 func (a *Activities) RevertPayment(ctx context.Context, in RevertInput) error {
 	if a.store == nil {
-		return errors.New("activities: payment state store not configured")
+		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
 	if _, err := a.store.RevertPayment(ctx, in.PaymentID, in.Reason, in.TraceParent); err != nil {
-		return fmt.Errorf("activities: revert payment %s: %w", in.PaymentID, err)
+		return wrapLedgerActivityError("revert payment", in.PaymentID, err)
 	}
 	return nil
 }
@@ -93,10 +95,24 @@ func (a *Activities) RevertPayment(ctx context.Context, in RevertInput) error {
 // keeping the debtor liquidity hold active.
 func (a *Activities) MarkUncertain(ctx context.Context, in MarkUncertainInput) error {
 	if a.store == nil {
-		return errors.New("activities: payment state store not configured")
+		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
 	if _, err := a.store.MarkUncertain(ctx, in.PaymentID, in.Reason, in.TraceParent); err != nil {
-		return fmt.Errorf("activities: mark uncertain %s: %w", in.PaymentID, err)
+		return wrapLedgerActivityError("mark uncertain", in.PaymentID, err)
 	}
 	return nil
+}
+
+func wrapLedgerActivityError(op string, paymentID uuid.UUID, err error) error {
+	msg := fmt.Sprintf("activities: %s %s", op, paymentID)
+	switch {
+	case errors.Is(err, payments.ErrInvalidTransition),
+		errors.Is(err, payments.ErrValidation),
+		errors.Is(err, payments.ErrPaymentNotFound),
+		errors.Is(err, ledger.ErrAccountNotFound),
+		errors.Is(err, ledger.ErrInvalidInput):
+		return temporal.NewNonRetryableApplicationError(msg, "PERMANENT_DOMAIN_ERROR", err)
+	default:
+		return fmt.Errorf("%s: %w", msg, err)
+	}
 }

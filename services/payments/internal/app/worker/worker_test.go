@@ -43,14 +43,23 @@ func (b *syncBuf) String() string {
 
 type fakeClient struct {
 	client.Client
-	closed bool
+	closed    bool
+	healthErr error
 }
 
 func (f *fakeClient) Close() { f.closed = true }
 
+func (f *fakeClient) CheckHealth(context.Context, *client.CheckHealthRequest) (*client.CheckHealthResponse, error) {
+	if f.healthErr != nil {
+		return nil, f.healthErr
+	}
+	return &client.CheckHealthResponse{}, nil
+}
+
 type fakeRunner struct {
 	wfRegistered  int
 	actRegistered int
+	stopTimeout   time.Duration
 	runErr        error
 	started       chan struct{}
 }
@@ -74,8 +83,13 @@ func TestRunRegistersWorkflowActivitiesServesHealthAndShutsDown(t *testing.T) {
 
 	fc := &fakeClient{}
 	fr := &fakeRunner{started: make(chan struct{})}
-	dial := func(client.Options) (client.Client, func(client.Client, string) worker.Runner, error) {
-		return fc, func(client.Client, string) worker.Runner { return fr }, nil
+	var gotOpts client.Options
+	dial := func(opts client.Options) (client.Client, worker.RunnerFactory, error) {
+		gotOpts = opts
+		return fc, func(_ client.Client, _ string, stopTimeout time.Duration) worker.Runner {
+			fr.stopTimeout = stopTimeout
+			return fr
+		}, nil
 	}
 
 	addrCh := make(chan string, 1)
@@ -97,6 +111,8 @@ func TestRunRegistersWorkflowActivitiesServesHealthAndShutsDown(t *testing.T) {
 				return dsn
 			case "TEMPORAL_ADDRESS":
 				return "passthrough:///temporal:7233"
+			case "SHUTDOWN_TIMEOUT":
+				return "12s"
 			default:
 				return ""
 			}
@@ -126,8 +142,9 @@ func TestRunRegistersWorkflowActivitiesServesHealthAndShutsDown(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("worker Run: %v", err)
 	}
-	if fr.wfRegistered != 1 || fr.actRegistered != 1 || !fc.closed {
-		t.Fatalf("registration/close state invalid: wf=%d act=%d closed=%v", fr.wfRegistered, fr.actRegistered, fc.closed)
+	if fr.wfRegistered != 1 || fr.actRegistered != 1 || !fc.closed || fr.stopTimeout != 12*time.Second || gotOpts.Logger == nil {
+		t.Fatalf("registration/close state invalid: wf=%d act=%d closed=%v stop=%s logger=%v",
+			fr.wfRegistered, fr.actRegistered, fc.closed, fr.stopTimeout, gotOpts.Logger != nil)
 	}
 	if !strings.Contains(logs.String(), "temporal worker started") || !strings.Contains(logs.String(), "temporal worker stopped") {
 		t.Fatalf("unexpected logs: %s", logs.String())
@@ -139,11 +156,12 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 	dsn := pool.Config().ConnString()
 
 	cases := []struct {
-		name    string
-		env     map[string]string
-		dial    worker.TemporalDialer
-		listen  worker.ListenFunc
-		wantErr string
+		name      string
+		env       map[string]string
+		dial      worker.TemporalDialer
+		listen    worker.ListenFunc
+		wantErr   string
+		forbidErr string
 	}{
 		{
 			name:    "invalid log level",
@@ -161,9 +179,10 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 			wantErr: "TEMPORAL_ADDRESS is required",
 		},
 		{
-			name:    "bad database url",
-			env:     map[string]string{"DATABASE_URL": "://bad", "TEMPORAL_ADDRESS": "temporal:7233"},
-			wantErr: "connect postgres",
+			name:      "bad database url does not leak credentials",
+			env:       map[string]string{"DATABASE_URL": "postgres://user:supersecret@bad:port/db", "TEMPORAL_ADDRESS": "temporal:7233"},
+			wantErr:   "invalid DATABASE_URL",
+			forbidErr: "supersecret",
 		},
 		{
 			name:    "unreachable database",
@@ -173,7 +192,7 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 		{
 			name: "temporal dial failure",
 			env:  map[string]string{"DATABASE_URL": dsn, "TEMPORAL_ADDRESS": "temporal:7233"},
-			dial: func(client.Options) (client.Client, func(client.Client, string) worker.Runner, error) {
+			dial: func(client.Options) (client.Client, worker.RunnerFactory, error) {
 				return nil, nil, errors.New("dial refused")
 			},
 			wantErr: "dial temporal",
@@ -181,8 +200,8 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 		{
 			name: "listen error",
 			env:  map[string]string{"DATABASE_URL": dsn, "TEMPORAL_ADDRESS": "temporal:7233"},
-			dial: func(client.Options) (client.Client, func(client.Client, string) worker.Runner, error) {
-				return &fakeClient{}, func(client.Client, string) worker.Runner { return &fakeRunner{} }, nil
+			dial: func(client.Options) (client.Client, worker.RunnerFactory, error) {
+				return &fakeClient{}, func(client.Client, string, time.Duration) worker.Runner { return &fakeRunner{} }, nil
 			},
 			listen:  func(string, string) (net.Listener, error) { return nil, errors.New("port busy") },
 			wantErr: "listen",
@@ -190,8 +209,8 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 		{
 			name: "worker run error",
 			env:  map[string]string{"DATABASE_URL": dsn, "TEMPORAL_ADDRESS": "temporal:7233"},
-			dial: func(client.Options) (client.Client, func(client.Client, string) worker.Runner, error) {
-				return &fakeClient{}, func(client.Client, string) worker.Runner {
+			dial: func(client.Options) (client.Client, worker.RunnerFactory, error) {
+				return &fakeClient{}, func(client.Client, string, time.Duration) worker.Runner {
 					return &fakeRunner{runErr: errors.New("worker crashed")}
 				}, nil
 			},
@@ -211,6 +230,9 @@ func TestRunValidationAndStartupErrors(t *testing.T) {
 			err := worker.Run(context.Background(), func(k string) string { return tc.env[k] }, &syncBuf{}, l, tc.dial, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got %v, want %q", err, tc.wantErr)
+			}
+			if tc.forbidErr != "" && strings.Contains(err.Error(), tc.forbidErr) {
+				t.Fatalf("error leaked secret %q: %v", tc.forbidErr, err)
 			}
 		})
 	}

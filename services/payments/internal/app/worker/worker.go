@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/client"
+	tlog "go.temporal.io/sdk/log"
 	sdkworker "go.temporal.io/sdk/worker"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
@@ -41,17 +42,23 @@ type Runner interface {
 	Run(interruptCh <-chan any) error
 }
 
-// TemporalDialer dials Temporal and returns a client plus a Runner factory.
-type TemporalDialer func(opts client.Options) (client.Client, func(c client.Client, queue string) Runner, error)
+// RunnerFactory creates a Temporal worker bound to a client, task queue, and
+// graceful stop timeout.
+type RunnerFactory func(c client.Client, queue string, stopTimeout time.Duration) Runner
+
+// TemporalDialer dials Temporal and returns a client plus a RunnerFactory.
+type TemporalDialer func(opts client.Options) (client.Client, RunnerFactory, error)
 
 // DefaultDialer connects to a real Temporal cluster using go.temporal.io/sdk.
-func DefaultDialer(opts client.Options) (client.Client, func(c client.Client, queue string) Runner, error) {
+func DefaultDialer(opts client.Options) (client.Client, RunnerFactory, error) {
 	c, err := client.Dial(opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	return c, func(cli client.Client, queue string) Runner {
-		return sdkworker.New(cli, queue, sdkworker.Options{})
+	return c, func(cli client.Client, queue string, stopTimeout time.Duration) Runner {
+		return sdkworker.New(cli, queue, sdkworker.Options{
+			WorkerStopTimeout: stopTimeout,
+		})
 	}, nil
 }
 
@@ -69,13 +76,21 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	if cfg.TemporalAddress == "" {
 		return errors.New("worker: TEMPORAL_ADDRESS is required")
 	}
+	if listen == nil {
+		listen = net.Listen
+	}
 	if dial == nil {
 		dial = DefaultDialer
 	}
 
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		// Never echo the raw DSN (may contain embedded credentials).
+		return errors.New("worker: connect postgres: invalid DATABASE_URL")
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return fmt.Errorf("worker: connect postgres: %w", err)
 	}
@@ -88,6 +103,7 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	tClient, newRunner, err := dial(client.Options{
 		HostPort:  cfg.TemporalAddress,
 		Namespace: cfg.TemporalNamespace,
+		Logger:    tlog.NewStructuredLogger(logger),
 	})
 	if err != nil {
 		return fmt.Errorf("worker: dial temporal: %w", err)
@@ -99,7 +115,7 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	svc := payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())
 	acts := workflow.NewActivities(svc, psp)
 
-	w := newRunner(tClient, cfg.TemporalTaskQueue)
+	w := newRunner(tClient, cfg.TemporalTaskQueue, cfg.ShutdownTimeout)
 	w.RegisterWorkflow(workflow.SCTInstPayment)
 	w.RegisterActivity(acts)
 
@@ -108,8 +124,18 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		return fmt.Errorf("worker: listen on %s: %w", cfg.HTTPAddr, err)
 	}
 
+	checkers := []health.Checker{
+		health.NewChecker("postgres", pool.Ping),
+	}
+	if tClient != nil {
+		checkers = append(checkers, health.NewChecker("temporal", func(hctx context.Context) error {
+			_, err := tClient.CheckHealth(hctx, &client.CheckHealthRequest{})
+			return err
+		}))
+	}
+
 	mux := http.NewServeMux()
-	health.NewHandler(2*time.Second, logger, health.NewChecker("postgres", pool.Ping)).Register(mux)
+	health.NewHandler(2*time.Second, logger, checkers...).Register(mux)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -129,6 +155,9 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		interruptCh <- struct{}{}
 	}()
 
+	if psp == nil {
+		logger.WarnContext(ctx, "temporal worker started without PSP client configured")
+	}
 	logger.InfoContext(ctx, "temporal worker started",
 		"namespace", cfg.TemporalNamespace,
 		"task_queue", cfg.TemporalTaskQueue,

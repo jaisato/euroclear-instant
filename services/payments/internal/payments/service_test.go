@@ -459,6 +459,41 @@ func TestPaymentLifecycleTransitionsIdempotencyAndGuards(t *testing.T) {
 	if _, err := svc.SettlePayment(ctx, p2.ID, settlement.ID, "ACCP", ""); !errors.Is(err, payments.ErrInvalidTransition) {
 		t.Fatalf("settle reverted = %v, want ErrInvalidTransition", err)
 	}
+	if _, err := svc.MarkUncertain(ctx, p2.ID, "TM01", ""); !errors.Is(err, payments.ErrInvalidTransition) {
+		t.Fatalf("uncertain reverted = %v, want ErrInvalidTransition", err)
+	}
+
+	// 2b. reserved -> uncertain -> reverted (pacs.028 resolved RJCT).
+	p3 := initiate("E2E-LIFE-3", "k-life-3", 2_500)
+	if _, err := svc.MarkUncertain(ctx, p3.ID, "TM01", "00-trace-3"); err != nil {
+		t.Fatalf("MarkUncertain p3 = %v", err)
+	}
+	if r3, err := svc.RevertPayment(ctx, p3.ID, "RJCT", "00-trace-3"); err != nil || r3.Status != payments.StatusReverted {
+		t.Fatalf("RevertPayment p3 = %+v %v", r3, err)
+	}
+
+	// Verify outbox events were recorded once per transition (not duplicated on retries).
+	outboxEvents, err := ls.ListOutbox(ctx, 50)
+	if err != nil {
+		t.Fatalf("list outbox: %v", err)
+	}
+	counts := map[string]int{}
+	for _, ev := range outboxEvents {
+		if ev.AggregateID == p1.ID.String() || ev.AggregateID == p2.ID.String() || ev.AggregateID == p3.ID.String() {
+			counts[ev.AggregateID+":"+ev.EventType]++
+		}
+	}
+	for _, key := range []string{
+		p1.ID.String() + ":PaymentUncertain",
+		p1.ID.String() + ":PaymentSettled",
+		p2.ID.String() + ":PaymentReverted",
+		p3.ID.String() + ":PaymentUncertain",
+		p3.ID.String() + ":PaymentReverted",
+	} {
+		if counts[key] != 1 {
+			t.Fatalf("outbox count[%s] = %d, want 1", key, counts[key])
+		}
+	}
 
 	// 3. Input validation and not-found checks.
 	if _, err := svc.SettlePayment(ctx, uuid.Nil, settlement.ID, "", ""); !errors.Is(err, payments.ErrValidation) {

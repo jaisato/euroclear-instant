@@ -46,14 +46,17 @@ func sampleInput() wf.PaymentInput {
 }
 
 func TestWorkflowIDIsDeterministicAndCanonical(t *testing.T) {
-	id1 := wf.ID("caixesbbxxx ", " E2E-123 ")
-	id2 := wf.ID("CAIXESBBXXX", "E2E-123")
-	id3 := wf.ID("COBADEFFXXX", "E2E-123")
+	acctA := uuid.MustParse("33333333-3333-4333-8333-333333333333")
+	acctB := uuid.MustParse("55555555-5555-4555-8555-555555555555")
+	id1 := wf.ID("caixesbbxxx ", acctA, " E2E-123 ")
+	id2 := wf.ID("CAIXESBBXXX", acctA, "E2E-123")
+	id3 := wf.ID("COBADEFFXXX", acctA, "E2E-123")
+	id4 := wf.ID("CAIXESBBXXX", acctB, "E2E-123")
 	if id1 != id2 {
-		t.Fatalf("WorkflowID must canonicalise BIC/E2E: %s vs %s", id1, id2)
+		t.Fatalf("ID must canonicalise BIC/E2E: %s vs %s", id1, id2)
 	}
-	if id1 == id3 || !strings.HasPrefix(id1, "sctinst:") || len(id1) != len("sctinst:")+64 {
-		t.Fatalf("unexpected WorkflowID: %s vs %s", id1, id3)
+	if id1 == id3 || id1 == id4 || !strings.HasPrefix(id1, "sctinst:") || len(id1) != len("sctinst:")+64 {
+		t.Fatalf("unexpected IDs: %s vs %s vs %s", id1, id3, id4)
 	}
 }
 
@@ -275,8 +278,12 @@ func TestSCTInstPayment_SyncOutcomesInquiryACCPAndExhaustion(t *testing.T) {
 		env.OnActivity(a.SendPacs008, mock.Anything, mock.Anything).
 			Return(wf.PSPDispatchResult{Outcome: wf.StatusUncertain}, nil).Once()
 		env.OnActivity(a.MarkUncertain, mock.Anything, mock.Anything).Return(nil).Once()
-		env.OnActivity(a.InquirePacs028, mock.Anything, mock.Anything).
-			Return(wf.PSPDispatchResult{}, errors.New("psp unreachable")).Twice()
+		env.OnActivity(a.InquirePacs028, mock.Anything, mock.MatchedBy(func(q wf.Pacs028Inquiry) bool {
+			return q.Attempt == 1 && q.UETR == in.UETR
+		})).Return(wf.PSPDispatchResult{}, errors.New("psp unreachable")).Once()
+		env.OnActivity(a.InquirePacs028, mock.Anything, mock.MatchedBy(func(q wf.Pacs028Inquiry) bool {
+			return q.Attempt == 2 && q.UETR == in.UETR
+		})).Return(wf.PSPDispatchResult{}, errors.New("psp unreachable")).Once()
 
 		env.ExecuteWorkflow(wf.SCTInstPayment, in)
 		var res wf.PaymentResult
@@ -284,6 +291,58 @@ func TestSCTInstPayment_SyncOutcomesInquiryACCPAndExhaustion(t *testing.T) {
 			t.Fatalf("got %+v err=%v", res, err)
 		}
 		env.AssertExpectations(t)
+	})
+
+	t.Run("pacs.028 late ACCP after 10s settles and logs failed pacs.004 return", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		in := sampleInput()
+		in.InquiryMaxAttempts = 2
+		in.InquiryInitialDelay = 100 * time.Millisecond
+		var a *wf.Activities
+
+		env.OnActivity(a.SendPacs008, mock.Anything, mock.Anything).
+			Return(wf.PSPDispatchResult{Outcome: wf.StatusPending}, nil).Once()
+		env.OnActivity(a.MarkUncertain, mock.Anything, mock.Anything).Return(nil).Once()
+		env.OnActivity(a.InquirePacs028, mock.Anything, mock.MatchedBy(func(q wf.Pacs028Inquiry) bool {
+			return q.Attempt == 1
+		})).Return(wf.PSPDispatchResult{Outcome: wf.StatusACCP}, nil).Once()
+		env.OnActivity(a.SettlePayment, mock.Anything, mock.MatchedBy(func(si wf.SettleInput) bool {
+			return si.Reason == wf.ReasonLateAcceptance
+		})).Return(nil).Once()
+		env.OnActivity(a.SendPacs004Return, mock.Anything, mock.MatchedBy(func(r wf.Pacs004Return) bool {
+			return r.Currency == "EUR" && r.UETR == in.UETR
+		})).Return(errors.New("psp return endpoint down")).Times(10)
+
+		env.ExecuteWorkflow(wf.SCTInstPayment, in)
+		var res wf.PaymentResult
+		if err := env.GetWorkflowResult(&res); err != nil || res.Status != "settled" || !res.LateAcceptance || res.ReturnRequested || res.ReasonCode != wf.ReasonLateAcceptance {
+			t.Fatalf("got %+v err=%v", res, err)
+		}
+		env.AssertExpectations(t)
+	})
+
+	t.Run("workflow cancellation exits cleanly in wait and inquiry loops", func(t *testing.T) {
+		for _, cancelAt := range []time.Duration{2 * time.Second, 10100 * time.Millisecond} {
+			var ts testsuite.WorkflowTestSuite
+			env := ts.NewTestWorkflowEnvironment()
+			in := sampleInput()
+			var a *wf.Activities
+
+			env.OnActivity(a.SendPacs008, mock.Anything, mock.Anything).
+				Return(wf.PSPDispatchResult{Outcome: wf.StatusPending}, nil).Once()
+			if cancelAt > 10*time.Second {
+				env.OnActivity(a.MarkUncertain, mock.Anything, mock.Anything).Return(nil).Once()
+			}
+			env.RegisterDelayedCallback(func() {
+				env.CancelWorkflow()
+			}, cancelAt)
+
+			env.ExecuteWorkflow(wf.SCTInstPayment, in)
+			if env.GetWorkflowError() == nil {
+				t.Fatalf("cancelAt=%s: expected workflow cancellation error", cancelAt)
+			}
+		}
 	})
 
 	t.Run("late RJCT signal during uncertain backoff reverts hold", func(t *testing.T) {
@@ -593,6 +652,11 @@ func TestActivitiesDirectAndErrorPaths(t *testing.T) {
 	if err := failAct.MarkUncertain(ctx, wf.MarkUncertainInput{}); err == nil {
 		t.Fatal("expected uncertain error")
 	}
+
+	permAct := wf.NewActivities(stubStateStore{err: payments.ErrInvalidTransition}, stubPSP{})
+	if err := permAct.SettlePayment(ctx, wf.SettleInput{PaymentID: uuid.New()}); err == nil || !strings.Contains(err.Error(), "settle payment") {
+		t.Fatalf("expected non-retryable domain error, got %v", err)
+	}
 }
 
 type stubExecutor struct {
@@ -623,8 +687,11 @@ func TestStarterDeterministicIDRejectDuplicateAndSignal(t *testing.T) {
 
 	exec := &stubExecutor{}
 	starter := wf.NewStarter(exec, "")
+	if _, err := starter.StartPayment(ctx, wf.PaymentInput{}); err == nil {
+		t.Fatal("expected validation error for empty input")
+	}
 	id, err := starter.StartPayment(ctx, in)
-	if err != nil || id != wf.ID(in.DebtorBIC, in.EndToEndID) {
+	if err != nil || id != wf.ID(in.DebtorBIC, in.DebtorAccountID, in.EndToEndID) {
 		t.Fatalf("StartPayment = %s %v", id, err)
 	}
 	if exec.gotOpts.TaskQueue != wf.TaskQueue || exec.gotOpts.WorkflowIDReusePolicy != enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {

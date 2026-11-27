@@ -43,11 +43,12 @@ const (
 )
 
 // ID derives the deterministic Temporal WorkflowID for an SCT Inst transfer
-// from (debtorBIC, endToEndID). Combined with
+// from (debtorBIC, debtorAccountID, endToEndID), matching PostgreSQL's
+// per-debtor-account end_to_end_id uniqueness scope. Combined with
 // WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE it prevents duplicate execution
-// across API retries and worker restarts.
-func ID(debtorBIC, endToEndID string) string {
-	canonical := strings.ToUpper(strings.TrimSpace(debtorBIC)) + "|" + strings.TrimSpace(endToEndID)
+// across API retries and worker restarts without colliding across accounts.
+func ID(debtorBIC string, debtorAccountID uuid.UUID, endToEndID string) string {
+	canonical := strings.ToUpper(strings.TrimSpace(debtorBIC)) + "|" + debtorAccountID.String() + "|" + strings.TrimSpace(endToEndID)
 	sum := sha256.Sum256([]byte(canonical))
 	return "sctinst:" + hex.EncodeToString(sum[:])
 }
@@ -128,6 +129,7 @@ type Pacs028Inquiry struct {
 	DebtorBIC   string    `json:"debtor_bic"`
 	CreditorBIC string    `json:"creditor_bic"`
 	Attempt     int       `json:"attempt"`
+	TraceParent string    `json:"trace_parent,omitempty"`
 }
 
 // Pacs004Return carries the identifiers for an ISO 20022 pacs.004 payment return
@@ -139,7 +141,9 @@ type Pacs004Return struct {
 	DebtorBIC   string    `json:"debtor_bic"`
 	CreditorBIC string    `json:"creditor_bic"`
 	AmountMinor int64     `json:"amount_minor"`
+	Currency    string    `json:"currency"`
 	ReasonCode  string    `json:"reason_code"`
+	TraceParent string    `json:"trace_parent,omitempty"`
 }
 
 // PSPDispatchResult is returned by SendPacs008 and InquirePacs028.

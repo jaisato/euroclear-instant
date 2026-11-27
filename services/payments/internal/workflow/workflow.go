@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
@@ -13,7 +14,8 @@ import (
 // deadline enforcement, and uncertain-outcome pacs.028 inquiry resolution.
 //
 // Invariants enforced by this workflow (ADR-0003 & ADR-0004):
-//  1. SendPacs008 is NEVER blindly retried (MaximumAttempts == 1).
+//  1. SendPacs008 is NEVER blindly retried (MaximumAttempts == 1) and expires
+//     before the 10 s deadline via ScheduleToCloseTimeout.
 //  2. No fallback to regular SEPA Credit Transfer (SCT) is ever attempted.
 //  3. Duplicate or mismatched-UETR psp-response signals are ignored; Settle or
 //     Revert executes at most once.
@@ -59,12 +61,13 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 	}
 
 	// 1. Dispatch pacs.008 ONCE (MaximumAttempts = 1: never blindly retry!).
+	//    ScheduleToCloseTimeout guarantees an unstarted task cannot leak past
+	//    the 10 s SEPA Instant execution window.
 	dispatchTimeout := min(deadline, DefaultDispatchTimeout)
-	if dispatchTimeout <= 0 {
-		dispatchTimeout = DefaultDispatchTimeout
-	}
-	dispatchCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: dispatchTimeout,
+	dispatchBaseCtx, cancelDispatch := workflow.WithCancel(ctx)
+	dispatchCtx := workflow.WithActivityOptions(dispatchBaseCtx, workflow.ActivityOptions{
+		ScheduleToCloseTimeout: dispatchTimeout,
+		StartToCloseTimeout:    dispatchTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
 			MaximumAttempts: 1,
 		},
@@ -93,14 +96,29 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 		dispatchDone bool
 	)
 
-	// Race: pacs.008 dispatch vs asynchronous psp-response signal vs 10 s timer.
+	// Race: 10 s deadline timer vs pacs.008 dispatch vs asynchronous psp-response signal.
 	for finalOutcome == "" && !deadlineFired {
+		if ctx.Err() != nil {
+			cancelTimer()
+			cancelDispatch()
+			return PaymentResult{}, ctx.Err()
+		}
+
 		sel := workflow.NewSelector(ctx)
+		sel.AddFuture(deadlineTimer, func(f workflow.Future) {
+			if err := f.Get(ctx, nil); err == nil {
+				deadlineFired = true
+			}
+		})
+
 		if !dispatchDone {
 			sel.AddFuture(dispatchFuture, func(f workflow.Future) {
 				dispatchDone = true
 				var res PSPDispatchResult
 				if err := f.Get(ctx, &res); err != nil {
+					if temporal.IsCanceledError(err) && ctx.Err() != nil {
+						return
+					}
 					// Transport / network error after sending pacs.008 -> outcome is UNCERTAIN.
 					finalOutcome = StatusUncertain
 					finalReason = "DISPATCH_UNCERTAIN"
@@ -129,20 +147,21 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 			}
 		})
 
-		sel.AddFuture(deadlineTimer, func(f workflow.Future) {
-			if err := f.Get(ctx, nil); err == nil {
-				deadlineFired = true
-			}
-		})
-
 		sel.Select(ctx)
+		if ctx.Err() != nil {
+			cancelTimer()
+			cancelDispatch()
+			return PaymentResult{}, ctx.Err()
+		}
 	}
 
 	cancelTimer()
+	cancelDispatch()
 
-	// 2. Fast path: definitive ACCP or RJCT received before the 10 s deadline.
+	// 2. Fast path: definitive ACCP or RJCT received (check isLate() in case
+	//    ACCP raced with the 10 s deadline in the same workflow task).
 	if finalOutcome == StatusACCP {
-		return settleAndReturn(ctx, in, &progress, finalReason, false)
+		return settleAndReturn(ctx, in, &progress, finalReason, isLate())
 	}
 	if finalOutcome == StatusRJCT {
 		return revertAndReturn(ctx, in, &progress, finalReason)
@@ -159,9 +178,8 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 	progress.Phase = "inquiring_pacs028"
 	progress.LastReason = uncertainReason
 
-	idempotentOpts := idempotentActivityOptions()
-	actCtx := workflow.WithActivityOptions(ctx, idempotentOpts)
-	if err := workflow.ExecuteActivity(actCtx, a.MarkUncertain, MarkUncertainInput{
+	ledgerCtx := workflow.WithActivityOptions(ctx, ledgerActivityOptions())
+	if err := workflow.ExecuteActivity(ledgerCtx, a.MarkUncertain, MarkUncertainInput{
 		PaymentID:   in.PaymentID,
 		Reason:      uncertainReason,
 		TraceParent: in.TraceParent,
@@ -177,11 +195,21 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 		return revertAndReturn(ctx, in, &progress, sigReason)
 	}
 
+	// Each InquirePacs028 activity executes once (MaximumAttempts = 1); this loop
+	// owns exponential backoff so late psp-response signals are never starved.
+	inquiryCtx := workflow.WithActivityOptions(ctx, inquiryActivityOptions())
 	backoff := inquiryDelay
 	for attempt := 1; attempt <= maxInquiries; attempt++ {
+		if ctx.Err() != nil {
+			return PaymentResult{}, ctx.Err()
+		}
 		// Wait backoff while still racing against a late psp-response signal
 		// (e.g. ACK arriving at 10.3 s).
-		if sigOutcome, sigReason, ok := sleepOrSignal(ctx, signalCh, in.UETR, backoff); ok {
+		sigOutcome, sigReason, ok, err := sleepOrSignal(ctx, signalCh, in.UETR, backoff)
+		if err != nil {
+			return PaymentResult{}, err
+		}
+		if ok {
 			if sigOutcome == StatusACCP {
 				return settleAndReturn(ctx, in, &progress, sigReason, isLate())
 			}
@@ -190,16 +218,21 @@ func SCTInstPayment(ctx workflow.Context, in PaymentInput) (PaymentResult, error
 
 		progress.InquiryAttempts = attempt
 		var inqRes PSPDispatchResult
-		inqErr := workflow.ExecuteActivity(actCtx, a.InquirePacs028, Pacs028Inquiry{
+		inqErr := workflow.ExecuteActivity(inquiryCtx, a.InquirePacs028, Pacs028Inquiry{
 			PaymentID:   in.PaymentID,
 			UETR:        in.UETR,
 			EndToEndID:  in.EndToEndID,
 			DebtorBIC:   in.DebtorBIC,
 			CreditorBIC: in.CreditorBIC,
 			Attempt:     attempt,
+			TraceParent: in.TraceParent,
 		}).Get(ctx, &inqRes)
 
-		if inqErr == nil {
+		if inqErr != nil {
+			if ctx.Err() != nil || temporal.IsCanceledError(inqErr) {
+				return PaymentResult{}, ctx.Err()
+			}
+		} else {
 			switch inqRes.Outcome {
 			case StatusACCP:
 				return settleAndReturn(ctx, in, &progress, inqRes.ReasonCode, isLate())
@@ -240,9 +273,13 @@ func settleAndReturn(
 	reason string,
 	late bool,
 ) (PaymentResult, error) {
-	actCtx := workflow.WithActivityOptions(ctx, idempotentActivityOptions())
+	if late && reason == "" {
+		reason = ReasonLateAcceptance
+	}
+
+	ledgerCtx := workflow.WithActivityOptions(ctx, ledgerActivityOptions())
 	var a *Activities
-	if err := workflow.ExecuteActivity(actCtx, a.SettlePayment, SettleInput{
+	if err := workflow.ExecuteActivity(ledgerCtx, a.SettlePayment, SettleInput{
 		PaymentID:           in.PaymentID,
 		SettlementAccountID: in.SettlementAccountID,
 		Reason:              reason,
@@ -255,18 +292,24 @@ func settleAndReturn(
 	if late {
 		// Late ACCP after the 10 s SCT Inst SLA: ledger is settled to match
 		// irrevocable clearing, and a pacs.004 return request is emitted.
-		if reason == "" {
-			reason = ReasonLateAcceptance
-		}
-		if err := workflow.ExecuteActivity(actCtx, a.SendPacs004Return, Pacs004Return{
+		returnCtx := workflow.WithActivityOptions(ctx, returnActivityOptions())
+		if err := workflow.ExecuteActivity(returnCtx, a.SendPacs004Return, Pacs004Return{
 			PaymentID:   in.PaymentID,
 			UETR:        in.UETR,
 			EndToEndID:  in.EndToEndID,
 			DebtorBIC:   in.DebtorBIC,
 			CreditorBIC: in.CreditorBIC,
 			AmountMinor: in.AmountMinor,
+			Currency:    in.Currency,
 			ReasonCode:  ReasonTimeoutInquiry,
-		}).Get(ctx, nil); err == nil {
+			TraceParent: in.TraceParent,
+		}).Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Error("pacs.004 late-acceptance return failed; requires reconciliation",
+				"payment_id", in.PaymentID.String(),
+				"uetr", in.UETR.String(),
+				"error", err.Error(),
+			)
+		} else {
 			returnRequested = true
 		}
 	}
@@ -292,9 +335,9 @@ func revertAndReturn(
 	progress *Progress,
 	reason string,
 ) (PaymentResult, error) {
-	actCtx := workflow.WithActivityOptions(ctx, idempotentActivityOptions())
+	ledgerCtx := workflow.WithActivityOptions(ctx, ledgerActivityOptions())
 	var a *Activities
-	if err := workflow.ExecuteActivity(actCtx, a.RevertPayment, RevertInput{
+	if err := workflow.ExecuteActivity(ledgerCtx, a.RevertPayment, RevertInput{
 		PaymentID:   in.PaymentID,
 		Reason:      reason,
 		TraceParent: in.TraceParent,
@@ -314,13 +357,13 @@ func revertAndReturn(
 	}, nil
 }
 
-func drainMatchingSignal(ch workflow.ReceiveChannel, uetr interface{ String() string }) (string, string, bool) {
+func drainMatchingSignal(ch workflow.ReceiveChannel, uetr uuid.UUID) (string, string, bool) {
 	for {
 		var sig PSPResponseSignal
 		if !ch.ReceiveAsync(&sig) {
 			return "", "", false
 		}
-		if sig.UETR.String() == uetr.String() && (sig.Status == StatusACCP || sig.Status == StatusRJCT) {
+		if sig.UETR == uetr && (sig.Status == StatusACCP || sig.Status == StatusRJCT) {
 			return sig.Status, sig.ReasonCode, true
 		}
 	}
@@ -329,9 +372,9 @@ func drainMatchingSignal(ch workflow.ReceiveChannel, uetr interface{ String() st
 func sleepOrSignal(
 	ctx workflow.Context,
 	ch workflow.ReceiveChannel,
-	uetr interface{ String() string },
+	uetr uuid.UUID,
 	d time.Duration,
-) (string, string, bool) {
+) (string, string, bool, error) {
 	timerCtx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
 	timer := workflow.NewTimer(timerCtx, d)
@@ -342,11 +385,14 @@ func sleepOrSignal(
 		done    bool
 	)
 	for !done && outcome == "" {
+		if ctx.Err() != nil {
+			return "", "", false, ctx.Err()
+		}
 		sel := workflow.NewSelector(ctx)
 		sel.AddReceive(ch, func(c workflow.ReceiveChannel, _ bool) {
 			var sig PSPResponseSignal
 			c.Receive(ctx, &sig)
-			if sig.UETR.String() == uetr.String() && (sig.Status == StatusACCP || sig.Status == StatusRJCT) {
+			if sig.UETR == uetr && (sig.Status == StatusACCP || sig.Status == StatusRJCT) {
 				outcome = sig.Status
 				reason = sig.ReasonCode
 			}
@@ -356,18 +402,48 @@ func sleepOrSignal(
 			done = true
 		})
 		sel.Select(ctx)
+		if ctx.Err() != nil {
+			return "", "", false, ctx.Err()
+		}
 	}
-	return outcome, reason, outcome != ""
+	return outcome, reason, outcome != "", nil
 }
 
-func idempotentActivityOptions() workflow.ActivityOptions {
+// ledgerActivityOptions gives idempotent PostgreSQL ledger transitions a long
+// retry budget so transient primary failovers never strand a clearing outcome.
+func ledgerActivityOptions() workflow.ActivityOptions {
 	return workflow.ActivityOptions{
 		StartToCloseTimeout: DefaultActivityTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    200 * time.Millisecond,
 			BackoffCoefficient: 2.0,
-			MaximumInterval:    2 * time.Second,
-			MaximumAttempts:    5,
+			MaximumInterval:    5 * time.Second,
+			MaximumAttempts:    20,
+		},
+	}
+}
+
+// inquiryActivityOptions disables hidden Temporal retries so the workflow's
+// own backoff loop controls pacs.028 cadence and stays responsive to signals.
+func inquiryActivityOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: DefaultActivityTimeout,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: 1,
+		},
+	}
+}
+
+// returnActivityOptions gives post-SLA pacs.004 returns a resilient retry
+// policy across brief receiving-PSP outages.
+func returnActivityOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		StartToCloseTimeout: DefaultActivityTimeout,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    500 * time.Millisecond,
+			BackoffCoefficient: 2.0,
+			MaximumInterval:    10 * time.Second,
+			MaximumAttempts:    10,
 		},
 	}
 }

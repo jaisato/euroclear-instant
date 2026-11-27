@@ -327,12 +327,14 @@ func (s *Service) SettlePayment(ctx context.Context, paymentID, settlementAccoun
 		if err != nil {
 			return err
 		}
-		if pay.Status == StatusSettled {
+		switch pay.Status {
+		case StatusSettled:
 			updated = pay
 			return nil
-		}
-		if pay.Status == StatusReverted {
-			return fmt.Errorf("%w: cannot settle reverted payment %s", ErrInvalidTransition, paymentID)
+		case StatusReserved, StatusUncertain:
+			// Allowed transitions to settled.
+		default:
+			return fmt.Errorf("%w: cannot settle payment %s in status %s", ErrInvalidTransition, paymentID, pay.Status)
 		}
 
 		payload, err := json.Marshal(map[string]any{
@@ -382,12 +384,14 @@ func (s *Service) RevertPayment(ctx context.Context, paymentID uuid.UUID, reason
 		if err != nil {
 			return err
 		}
-		if pay.Status == StatusReverted {
+		switch pay.Status {
+		case StatusReverted:
 			updated = pay
 			return nil
-		}
-		if pay.Status == StatusSettled {
-			return fmt.Errorf("%w: cannot revert irrevocably settled payment %s", ErrInvalidTransition, paymentID)
+		case StatusReserved, StatusUncertain:
+			// Allowed transitions to reverted.
+		default:
+			return fmt.Errorf("%w: cannot revert payment %s in status %s", ErrInvalidTransition, paymentID, pay.Status)
 		}
 
 		payload, err := json.Marshal(map[string]any{
@@ -434,12 +438,14 @@ func (s *Service) MarkUncertain(ctx context.Context, paymentID uuid.UUID, reason
 		if err != nil {
 			return err
 		}
-		if pay.Status == StatusUncertain {
+		switch pay.Status {
+		case StatusUncertain:
 			updated = pay
 			return nil
-		}
-		if pay.Status == StatusSettled || pay.Status == StatusReverted {
-			return fmt.Errorf("%w: cannot mark finalised payment %s (%s) uncertain", ErrInvalidTransition, paymentID, pay.Status)
+		case StatusReserved:
+			// Allowed transition to uncertain.
+		default:
+			return fmt.Errorf("%w: cannot mark payment %s in status %s uncertain", ErrInvalidTransition, paymentID, pay.Status)
 		}
 
 		payload, err := json.Marshal(map[string]any{
