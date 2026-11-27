@@ -20,12 +20,14 @@ func TestLoadDefaults(t *testing.T) {
 	}
 
 	want := config.Config{
-		ServiceName:     "payments-api",
-		Environment:     config.DefaultEnvironment,
-		HTTPAddr:        config.DefaultHTTPAddr,
-		VOPTimeout:      config.DefaultVOPTimeout,
-		ShutdownTimeout: config.DefaultShutdownTimeout,
-		LogLevel:        slog.LevelInfo,
+		ServiceName:       "payments-api",
+		Environment:       config.DefaultEnvironment,
+		HTTPAddr:          config.DefaultHTTPAddr,
+		VOPTimeout:        config.DefaultVOPTimeout,
+		TemporalNamespace: config.DefaultTemporalNamespace,
+		TemporalTaskQueue: config.DefaultTemporalTaskQueue,
+		ShutdownTimeout:   config.DefaultShutdownTimeout,
+		LogLevel:          slog.LevelInfo,
 	}
 	if cfg != want {
 		t.Fatalf("got %+v, want %+v", cfg, want)
@@ -34,21 +36,24 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := config.Load("payments-api", env(map[string]string{
-		"APP_ENV":          "production",
-		"HTTP_ADDR":        " 127.0.0.1:9000 ",
-		"DATABASE_URL":     " postgres://ledger:pw@db:5432/ledger ",
-		"REDIS_URL":        " redis://redis:6379/0 ",
-		"VOP_SERVICE_URL":  " http://vop-service:8081 ",
-		"VOP_TIMEOUT":      "450ms",
-		"SHUTDOWN_TIMEOUT": "3s",
-		"LOG_LEVEL":        "debug",
+		"APP_ENV":             "production",
+		"HTTP_ADDR":           " 127.0.0.1:9000 ",
+		"DATABASE_URL":        " postgres://ledger:pw@db:5432/ledger ",
+		"REDIS_URL":           " redis://redis:6379/0 ",
+		"VOP_SERVICE_URL":     " http://vop-service:8081 ",
+		"VOP_TIMEOUT":         "450ms",
+		"TEMPORAL_ADDRESS":    " temporal:7233 ",
+		"TEMPORAL_NAMESPACE":  " sctinst ",
+		"TEMPORAL_TASK_QUEUE": " custom-q ",
+		"SHUTDOWN_TIMEOUT":    "3s",
+		"LOG_LEVEL":           "debug",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" {
-		t.Fatalf("unexpected env/addr/db/redis/vop: %+v", cfg)
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
+		t.Fatalf("unexpected overrides: %+v", cfg)
 	}
 	if cfg.VOPTimeout != 450*time.Millisecond {
 		t.Fatalf("vop timeout = %v", cfg.VOPTimeout)

@@ -13,10 +13,12 @@ import (
 
 // Default values used when the corresponding environment variable is unset.
 const (
-	DefaultEnvironment     = "local"
-	DefaultHTTPAddr        = ":8080"
-	DefaultShutdownTimeout = 15 * time.Second
-	DefaultVOPTimeout      = 800 * time.Millisecond
+	DefaultEnvironment       = "local"
+	DefaultHTTPAddr          = ":8080"
+	DefaultShutdownTimeout   = 15 * time.Second
+	DefaultVOPTimeout        = 800 * time.Millisecond
+	DefaultTemporalNamespace = "payments"
+	DefaultTemporalTaskQueue = "sepa-instant-payments"
 )
 
 // Getenv abstracts os.Getenv so configuration loading is deterministic in tests.
@@ -24,37 +26,44 @@ type Getenv func(key string) string
 
 // Config holds the settings shared by every payments binary.
 type Config struct {
-	ServiceName     string
-	Environment     string
-	HTTPAddr        string
-	DatabaseURL     string
-	RedisURL        string
-	VOPServiceURL   string
-	VOPTimeout      time.Duration
-	ShutdownTimeout time.Duration
-	LogLevel        slog.Level
+	ServiceName       string
+	Environment       string
+	HTTPAddr          string
+	DatabaseURL       string
+	RedisURL          string
+	VOPServiceURL     string
+	VOPTimeout        time.Duration
+	TemporalAddress   string
+	TemporalNamespace string
+	TemporalTaskQueue string
+	ShutdownTimeout   time.Duration
+	LogLevel          slog.Level
 }
 
 // Load builds the configuration for the named service.
 //
 // Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, REDIS_URL,
-// VOP_SERVICE_URL, VOP_TIMEOUT, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL
-// (debug, info, warn, error).
+// VOP_SERVICE_URL, VOP_TIMEOUT, TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE,
+// TEMPORAL_TASK_QUEUE, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug,
+// info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
 	}
 
 	cfg := Config{
-		ServiceName:     service,
-		Environment:     valueOr(getenv("APP_ENV"), DefaultEnvironment),
-		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
-		DatabaseURL:     strings.TrimSpace(getenv("DATABASE_URL")),
-		RedisURL:        strings.TrimSpace(getenv("REDIS_URL")),
-		VOPServiceURL:   strings.TrimSpace(getenv("VOP_SERVICE_URL")),
-		VOPTimeout:      DefaultVOPTimeout,
-		ShutdownTimeout: DefaultShutdownTimeout,
-		LogLevel:        slog.LevelInfo,
+		ServiceName:       service,
+		Environment:       valueOr(getenv("APP_ENV"), DefaultEnvironment),
+		HTTPAddr:          valueOr(getenv("HTTP_ADDR"), DefaultHTTPAddr),
+		DatabaseURL:       strings.TrimSpace(getenv("DATABASE_URL")),
+		RedisURL:          strings.TrimSpace(getenv("REDIS_URL")),
+		VOPServiceURL:     strings.TrimSpace(getenv("VOP_SERVICE_URL")),
+		VOPTimeout:        DefaultVOPTimeout,
+		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
+		TemporalNamespace: valueOr(getenv("TEMPORAL_NAMESPACE"), DefaultTemporalNamespace),
+		TemporalTaskQueue: valueOr(getenv("TEMPORAL_TASK_QUEUE"), DefaultTemporalTaskQueue),
+		ShutdownTimeout:   DefaultShutdownTimeout,
+		LogLevel:          slog.LevelInfo,
 	}
 
 	if cfg.RedisURL != "" {

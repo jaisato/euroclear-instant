@@ -26,6 +26,7 @@ import (
 var (
 	ErrValidation           = errors.New("payments: validation error")
 	ErrPaymentNotFound      = errors.New("payments: payment not found")
+	ErrInvalidTransition    = errors.New("payments: invalid status transition")
 	ErrSanctionsBlocked     = errors.New("payments: blocked by EU sanctions pre-screening")
 	ErrSanctionsUnavailable = errors.New("payments: sanctions directory unavailable")
 )
@@ -309,6 +310,213 @@ func (s *Service) GetPayment(ctx context.Context, id uuid.UUID) (Payment, error)
 	}
 	if err != nil {
 		return Payment{}, fmt.Errorf("payments: get payment: %w", err)
+	}
+	return pay, nil
+}
+
+// SettlePayment atomically settles the active ledger hold into settlementAccountID
+// and marks the payment StatusSettled. Calling SettlePayment on an already-settled
+// payment is idempotent; settling a reverted payment returns ErrInvalidTransition.
+func (s *Service) SettlePayment(ctx context.Context, paymentID, settlementAccountID uuid.UUID, reason, traceParent string) (Payment, error) {
+	if paymentID == uuid.Nil || settlementAccountID == uuid.Nil {
+		return Payment{}, fmt.Errorf("%w: payment_id and settlement_account_id are required", ErrValidation)
+	}
+	var updated Payment
+	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		pay, err := lockPaymentTx(ctx, tx, paymentID)
+		if err != nil {
+			return err
+		}
+		if pay.Status == StatusSettled {
+			updated = pay
+			return nil
+		}
+		if pay.Status == StatusReverted {
+			return fmt.Errorf("%w: cannot settle reverted payment %s", ErrInvalidTransition, paymentID)
+		}
+
+		payload, err := json.Marshal(map[string]any{
+			"payment_id":            pay.ID,
+			"uetr":                  pay.UETR,
+			"end_to_end_id":         pay.EndToEndID,
+			"debtor_account_id":     pay.DebtorAccountID,
+			"settlement_account_id": settlementAccountID,
+			"creditor_iban":         pay.CreditorIBAN,
+			"amount_minor":          pay.AmountMinor,
+			"currency":              pay.Currency,
+			"reason":                reason,
+		})
+		if err != nil {
+			return fmt.Errorf("payments: marshal settled event: %w", err)
+		}
+
+		if _, err := ledger.SettleHoldTx(ctx, tx, ledger.SettleHoldParams{
+			PaymentID:         paymentID,
+			CreditorAccountID: settlementAccountID,
+			Description:       "SEPA Instant settle " + pay.EndToEndID,
+			TraceParent:       traceParent,
+			Payload:           payload,
+		}); err != nil {
+			return err
+		}
+
+		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusSettled)
+		return err
+	})
+	if err != nil {
+		return Payment{}, err
+	}
+	return updated, nil
+}
+
+// RevertPayment atomically releases the active ledger hold back to debtor available
+// liquidity and marks the payment StatusReverted. Idempotent when already reverted;
+// returns ErrInvalidTransition if the payment is already irrevocably settled.
+func (s *Service) RevertPayment(ctx context.Context, paymentID uuid.UUID, reason, traceParent string) (Payment, error) {
+	if paymentID == uuid.Nil {
+		return Payment{}, fmt.Errorf("%w: payment_id is required", ErrValidation)
+	}
+	var updated Payment
+	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		pay, err := lockPaymentTx(ctx, tx, paymentID)
+		if err != nil {
+			return err
+		}
+		if pay.Status == StatusReverted {
+			updated = pay
+			return nil
+		}
+		if pay.Status == StatusSettled {
+			return fmt.Errorf("%w: cannot revert irrevocably settled payment %s", ErrInvalidTransition, paymentID)
+		}
+
+		payload, err := json.Marshal(map[string]any{
+			"payment_id":        pay.ID,
+			"uetr":              pay.UETR,
+			"end_to_end_id":     pay.EndToEndID,
+			"debtor_account_id": pay.DebtorAccountID,
+			"amount_minor":      pay.AmountMinor,
+			"currency":          pay.Currency,
+			"reason":            reason,
+		})
+		if err != nil {
+			return fmt.Errorf("payments: marshal reverted event: %w", err)
+		}
+
+		if _, err := ledger.ReleaseHoldTx(ctx, tx, ledger.ReleaseHoldParams{
+			PaymentID:   paymentID,
+			Description: "SEPA Instant revert " + pay.EndToEndID,
+			TraceParent: traceParent,
+			Payload:     payload,
+		}); err != nil {
+			return err
+		}
+
+		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusReverted)
+		return err
+	})
+	if err != nil {
+		return Payment{}, err
+	}
+	return updated, nil
+}
+
+// MarkUncertain records StatusUncertain and emits PaymentUncertain while
+// keeping the debtor liquidity hold active pending pacs.028 inquiry resolution.
+// Idempotent when already uncertain; rejects downgrading settled/reverted payments.
+func (s *Service) MarkUncertain(ctx context.Context, paymentID uuid.UUID, reason, traceParent string) (Payment, error) {
+	if paymentID == uuid.Nil {
+		return Payment{}, fmt.Errorf("%w: payment_id is required", ErrValidation)
+	}
+	var updated Payment
+	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		pay, err := lockPaymentTx(ctx, tx, paymentID)
+		if err != nil {
+			return err
+		}
+		if pay.Status == StatusUncertain {
+			updated = pay
+			return nil
+		}
+		if pay.Status == StatusSettled || pay.Status == StatusReverted {
+			return fmt.Errorf("%w: cannot mark finalised payment %s (%s) uncertain", ErrInvalidTransition, paymentID, pay.Status)
+		}
+
+		payload, err := json.Marshal(map[string]any{
+			"payment_id":        pay.ID,
+			"uetr":              pay.UETR,
+			"end_to_end_id":     pay.EndToEndID,
+			"debtor_account_id": pay.DebtorAccountID,
+			"amount_minor":      pay.AmountMinor,
+			"currency":          pay.Currency,
+			"reason":            reason,
+		})
+		if err != nil {
+			return fmt.Errorf("payments: marshal uncertain event: %w", err)
+		}
+
+		if err := ledger.InsertOutboxTx(ctx, tx, ledger.OutboxEvent{
+			AggregateType: "payment",
+			AggregateID:   pay.ID.String(),
+			EventType:     "PaymentUncertain",
+			Payload:       payload,
+			TraceParent:   traceParent,
+		}); err != nil {
+			return err
+		}
+
+		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusUncertain)
+		return err
+	})
+	if err != nil {
+		return Payment{}, err
+	}
+	return updated, nil
+}
+
+func lockPaymentTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Payment, error) {
+	var pay Payment
+	err := tx.QueryRow(ctx, `
+		SELECT id, end_to_end_id, uetr, debtor_account_id,
+		       creditor_iban, creditor_bic, creditor_name,
+		       amount_minor, currency, remittance_info, status, hold_id,
+		       created_at, updated_at
+		  FROM payments
+		 WHERE id = $1
+		   FOR UPDATE
+	`, id).Scan(
+		&pay.ID, &pay.EndToEndID, &pay.UETR, &pay.DebtorAccountID,
+		&pay.CreditorIBAN, &pay.CreditorBIC, &pay.CreditorName,
+		&pay.AmountMinor, &pay.Currency, &pay.RemittanceInfo, &pay.Status, &pay.HoldID,
+		&pay.CreatedAt, &pay.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Payment{}, ErrPaymentNotFound
+	}
+	if err != nil {
+		return Payment{}, fmt.Errorf("payments: lock payment: %w", err)
+	}
+	return pay, nil
+}
+
+func updatePaymentStatusTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, status Status) (Payment, error) {
+	var pay Payment
+	err := tx.QueryRow(ctx, `
+		UPDATE payments
+		   SET status = $2, updated_at = now()
+		 WHERE id = $1
+		RETURNING id, end_to_end_id, uetr, debtor_account_id,
+		          creditor_iban, creditor_bic, creditor_name,
+		          amount_minor, currency, remittance_info, status, hold_id,
+		          created_at, updated_at
+	`, id, status).Scan(
+		&pay.ID, &pay.EndToEndID, &pay.UETR, &pay.DebtorAccountID,
+		&pay.CreditorIBAN, &pay.CreditorBIC, &pay.CreditorName,
+		&pay.AmountMinor, &pay.Currency, &pay.RemittanceInfo, &pay.Status, &pay.HoldID,
+		&pay.CreatedAt, &pay.UpdatedAt,
+	)
+	if err != nil {
+		return Payment{}, fmt.Errorf("payments: update payment status: %w", err)
 	}
 	return pay, nil
 }
