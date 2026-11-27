@@ -28,7 +28,7 @@ services:
   postgres:
     <<: *restart
     profiles: [infra]
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres-local}
@@ -46,7 +46,8 @@ services:
       - max_connections=300
     ports: ["${BIND_ADDR:-127.0.0.1}:${POSTGRES_PORT:-25432}:5432"]
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # 18+ images keep PGDATA in a versioned subdirectory (/var/lib/postgresql/18/docker).
+      - pgdata:/var/lib/postgresql
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ledger"]
@@ -70,7 +71,7 @@ services:
   redpanda:
     <<: *restart
     profiles: [infra]
-    image: redpandadata/redpanda:v26.2.2
+    image: redpandadata/redpanda:v26.3.1
     command:
       - redpanda
       - start

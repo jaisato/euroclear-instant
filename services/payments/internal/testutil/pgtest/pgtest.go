@@ -1,4 +1,4 @@
-// Package pgtest provisions ephemeral PostgreSQL 16 databases via
+// Package pgtest provisions ephemeral PostgreSQL 18 databases via
 // testcontainers-go for integration tests.
 package pgtest
 
@@ -19,7 +19,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
 )
 
-const image = "postgres:16-alpine"
+const image = "postgres:18-alpine"
 
 // Instance holds a shared PostgreSQL container for a test package.
 type Instance struct {
@@ -33,7 +33,7 @@ var (
 	sharedRef *Instance
 )
 
-// Start launches a PostgreSQL 16 testcontainer. Call Terminate in TestMain.
+// Start launches a PostgreSQL 18 testcontainer. Call Terminate in TestMain.
 func Start(ctx context.Context) (*Instance, error) {
 	ctr, err := tcpostgres.Run(ctx, image,
 		tcpostgres.WithDatabase("postgres"),
