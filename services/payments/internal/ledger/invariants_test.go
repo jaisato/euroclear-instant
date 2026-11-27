@@ -18,7 +18,7 @@ import (
 
 // ledgerMachine models an in-memory reference ledger and compares every
 // randomised sequence of transfers, holds, settlements, releases and duplicate
-// references against a real PostgreSQL 16 ledger.Store.
+// references against a real PostgreSQL 18 ledger.Store.
 type ledgerMachine struct {
 	ctx         context.Context
 	pool        *pgxpool.Pool
