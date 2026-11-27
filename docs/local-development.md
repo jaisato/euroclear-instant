@@ -34,8 +34,9 @@ the distro (`wsl --shutdown`).
 
 | Profile | Services |
 |---|---|
-| `infra` | PostgreSQL 18 (`wal_level=logical`), Redis 8, Redpanda + Console, Temporal 1.32 (Postgres-backed) + UI |
+| `infra` | PostgreSQL 19 (`wal_level=logical`), Redis 8, Redpanda + Console, Temporal 1.32 (Postgres-backed) + UI |
 | `apps` | `payments-api` (Go), `vop-service` (Rust), `console` (Next.js), built from local Dockerfiles |
+| `jobs` | One-shot batch jobs such as `sanctions-screener` (run via `make sanctions-run`) |
 | `obs` | `grafana/otel-lgtm`: OTel Collector, Prometheus, Tempo, Loki and Grafana in one container |
 | `chaos` | Toxiproxy with proxies for Postgres, Redis, Redpanda and the VoP service |
 

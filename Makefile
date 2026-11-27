@@ -89,7 +89,7 @@ cover-web: ## Vitest coverage gate (thresholds in vitest.config.ts)
 COMPOSE     := docker compose -f deploy/compose/compose.yaml
 COMPOSE_DEV := $(COMPOSE) -f deploy/compose/compose.dev.yaml
 
-.PHONY: up up-infra up-ci dev down reset ps logs smoke
+.PHONY: up up-infra up-ci dev down reset ps logs smoke sanctions-run
 up: ## Full stack: infra + apps + observability (built images)
 	$(COMPOSE) --profile infra --profile apps --profile obs up -d --build --wait --wait-timeout 600
 
@@ -103,10 +103,10 @@ dev: ## Infra in containers + apps with hot reload (Ctrl+C to stop apps)
 	$(COMPOSE_DEV) --profile infra --profile apps up --build
 
 down: ## Stop every service (keeps volumes)
-	$(COMPOSE) --profile infra --profile apps --profile obs --profile chaos down --remove-orphans
+	$(COMPOSE) --profile infra --profile apps --profile jobs --profile obs --profile chaos down --remove-orphans
 
 reset: ## Stop everything and DELETE local volumes (databases, topics)
-	$(COMPOSE_DEV) --profile infra --profile apps --profile obs --profile chaos down -v --remove-orphans
+	$(COMPOSE_DEV) --profile infra --profile apps --profile jobs --profile obs --profile chaos down -v --remove-orphans
 
 ps: ## Service status
 	$(COMPOSE) --profile infra --profile apps --profile obs --profile chaos ps
@@ -116,6 +116,9 @@ logs: ## Follow logs (S=service to filter)
 
 smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
 	./scripts/smoke.sh $(if $(OBS),--with-obs,)
+
+sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
+	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
 
 ##@ Build
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)

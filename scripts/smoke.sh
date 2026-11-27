@@ -36,6 +36,7 @@ http_ok() { # name url [expected-substring]
 
 echo "Applications"
 http_ok "payments-api /livez"   "http://localhost:${PAYMENTS_API_PORT:-28080}/livez" '"status":"ok"'
+http_ok "payments-api /readyz"  "http://localhost:${PAYMENTS_API_PORT:-28080}/readyz" '"postgres":"ok","redis":"ok"'
 http_ok "payments-api /v1/info" "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/info" '"service":"payments-api"'
 http_ok "vop-service /livez"    "http://localhost:${VOP_PORT:-28081}/livez" '"status":"ok"'
 http_ok "vop-service /v1/info"  "http://localhost:${VOP_PORT:-28081}/v1/info" '"MTCH"'
@@ -66,6 +67,17 @@ if [[ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc 'show wal_level'
   pass "postgres wal_level=logical"
 else
   fail "postgres wal_level is not logical"
+fi
+if "${COMPOSE[@]}" --profile infra --profile apps --profile jobs run --rm --no-deps sanctions-screener >/dev/null; then
+  sanc_runs="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d ledger -tAc \
+    "select count(*) from sanctions_runs where status in ('completed','skipped')" || true)"
+  if [[ "${sanc_runs}" =~ ^[1-9][0-9]*$ ]]; then
+    pass "sanctions-screener batch run & audit (${sanc_runs} run(s))"
+  else
+    fail "sanctions-screener audit missing (got '${sanc_runs}')"
+  fi
+else
+  fail "sanctions-screener execution failed"
 fi
 if [[ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" == "PONG" ]]; then pass "redis PING"; else fail "redis PING"; fi
 rp_health="$("${COMPOSE[@]}" exec -T redpanda rpk cluster health || true)"
