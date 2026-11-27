@@ -12,10 +12,14 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
+// migrationAdvisoryLockID serialises concurrent startup migrations across
+// payments-api, payments-worker, and batch services sharing the ledger database.
+const migrationAdvisoryLockID int64 = 7324198201
+
 //go:embed *.sql
 var sqlFiles embed.FS
 
-// Up applies all pending SQL migrations to pool.
+// Up applies all pending SQL migrations to pool under a PostgreSQL session advisory lock.
 func Up(ctx context.Context, pool *pgxpool.Pool) error {
 	return run(ctx, pool, func(ctx context.Context, p *goose.Provider) error {
 		_, err := p.Up(ctx)
@@ -35,6 +39,19 @@ func run(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context, *goos
 	if pool == nil {
 		return fmt.Errorf("migrations: pool is nil")
 	}
+	lockConn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("migrations: acquire lock connection: %w", err)
+	}
+	defer lockConn.Release()
+
+	if _, err := lockConn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationAdvisoryLockID); err != nil {
+		return fmt.Errorf("migrations: acquire advisory lock: %w", err)
+	}
+	defer func() {
+		_, _ = lockConn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", migrationAdvisoryLockID)
+	}()
+
 	db := stdlib.OpenDBFromPool(pool)
 	defer func() { _ = db.Close() }()
 

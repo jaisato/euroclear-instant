@@ -5,9 +5,12 @@ package banksim
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 )
 
 // Supported fault injection modes.
@@ -35,11 +38,14 @@ var ErrInvalidPolicy = errors.New("banksim: invalid fault policy")
 var reasonCodeRe = regexp.MustCompile(`^[A-Z0-9]{4}$`)
 
 // FaultRule controls how the simulator responds to an incoming pacs.008.
+// FailureRate of 0 (omitted) applies the fault deterministically (100%) when
+// Mode != ModeAccept; values in (0, 1] apply probabilistically using the
+// simulator's seeded PRNG.
 type FaultRule struct {
 	Mode        string  `json:"mode"`
 	LatencyMS   int     `json:"latency_ms,omitempty"`
 	RejectCode  string  `json:"reject_code,omitempty"`
-	FailureRate float64 `json:"failure_rate,omitempty"` // 0 or 1 = always apply when Mode != accept
+	FailureRate float64 `json:"failure_rate,omitempty"`
 }
 
 // FaultPolicy configures global and optional per-creditor-BIC fault rules.
@@ -69,7 +75,7 @@ func (p *FaultPolicy) Validate() error {
 		norm := make(map[string]FaultRule, len(p.ByBIC))
 		for bic, rule := range p.ByBIC {
 			key := strings.ToUpper(strings.TrimSpace(bic))
-			if len(key) != 8 && len(key) != 11 {
+			if err := iso20022.ValidateBIC(key); err != nil {
 				return fmt.Errorf("%w: invalid BIC override %q", ErrInvalidPolicy, bic)
 			}
 			r := rule
@@ -96,7 +102,7 @@ func validateRule(r *FaultRule) error {
 	if r.LatencyMS < 0 || r.LatencyMS > MaxLatencyMS {
 		return fmt.Errorf("%w: latency_ms must be between 0 and %d", ErrInvalidPolicy, MaxLatencyMS)
 	}
-	if r.FailureRate < 0 || r.FailureRate > 1 {
+	if math.IsNaN(r.FailureRate) || math.IsInf(r.FailureRate, 0) || r.FailureRate < 0 || r.FailureRate > 1 {
 		return fmt.Errorf("%w: failure_rate must be between 0 and 1", ErrInvalidPolicy)
 	}
 	r.RejectCode = strings.ToUpper(strings.TrimSpace(r.RejectCode))

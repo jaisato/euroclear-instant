@@ -44,9 +44,9 @@ type Config struct {
 // Load builds the configuration for the named service.
 //
 // Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, REDIS_URL,
-// VOP_SERVICE_URL, VOP_TIMEOUT, TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE,
-// TEMPORAL_TASK_QUEUE, SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug,
-// info, warn, error).
+// VOP_SERVICE_URL, VOP_TIMEOUT, BANK_SIMULATOR_URL, TEMPORAL_ADDRESS,
+// TEMPORAL_NAMESPACE, TEMPORAL_TASK_QUEUE, SHUTDOWN_TIMEOUT (Go durations)
+// and LOG_LEVEL (debug, info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")

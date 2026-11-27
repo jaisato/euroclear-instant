@@ -86,6 +86,16 @@ func TestRunErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 
+	err = banksim.Run(context.Background(), func(k string) string {
+		if k == "APP_ENV" {
+			return "production"
+		}
+		return ""
+	}, &syncBuf{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "production") {
+		t.Fatalf("expected production refusal, got %v", err)
+	}
+
 	err = banksim.Run(context.Background(), func(string) string { return "" }, &syncBuf{}, func(string, string) (net.Listener, error) {
 		return nil, errors.New("port in use")
 	})

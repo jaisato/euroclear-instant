@@ -19,6 +19,21 @@ paths:
       responses:
         "200":
           description: Service is ready to accept ISO 20022 traffic
+  /v1/info:
+    get:
+      summary: Service build and environment metadata
+      responses:
+        "200":
+          description: Service metadata JSON
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string }
+                  environment: { type: string }
+                  version: { type: string }
+                  commit: { type: string }
   /iso20022/pacs008:
     post:
       summary: Receive SEPA Instant credit transfer (pacs.008.001.08)
@@ -31,14 +46,22 @@ paths:
       responses:
         "200":
           description: "ISO 20022 pacs.002.001.10 status report (ACCP or RJCT)"
+          headers:
+            X-BankSim-Duplicate-Ack:
+              description: Present with value "2" when duplicate_ack mode is triggered
+              schema: { type: string }
           content:
             application/xml:
               schema:
                 type: string
         "400":
-          description: Malformed or rule-violating pacs.008 XML
+          description: Malformed, multi-transaction, or rule-violating pacs.008 XML
+        "413":
+          description: Request body exceeds 1 MiB limit
         "503":
-          description: Simulated response drop or network partition
+          description: Simulated response drop (post-commit) or network partition (pre-commit)
+        "504":
+          description: Caller context expired during simulated delay/timeout_12s
   /iso20022/pacs028:
     post:
       summary: Payment status inquiry (pacs.028.001.03)
@@ -55,6 +78,10 @@ paths:
             application/xml:
               schema:
                 type: string
+        "400":
+          description: Malformed or rule-violating pacs.028 XML
+        "413":
+          description: Request body exceeds 1 MiB limit
   /iso20022/pacs004:
     post:
       summary: Receive late-acceptance payment return (pacs.004.001.09)
@@ -67,6 +94,16 @@ paths:
       responses:
         "202":
           description: Return request accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: return_accepted }
+        "400":
+          description: Malformed or rule-violating pacs.004 XML
+        "413":
+          description: Request body exceeds 1 MiB limit
   /iso20022/camt056:
     post:
       summary: Receive payment recall / cancellation request (camt.056.001.08)
@@ -79,18 +116,36 @@ paths:
       responses:
         "202":
           description: Recall request accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: recall_accepted }
+        "400":
+          description: Malformed or rule-violating camt.056 XML
+        "413":
+          description: Request body exceeds 1 MiB limit
   /iso20022/camt053:
     get:
       summary: Settlement statement of all ACCP transfers for reconciliation
       responses:
         "200":
           description: "JSON camt.053 settlement statement"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Camt053Statement"
   /admin/faults:
     get:
       summary: Read active fault-injection policy
       responses:
         "200":
           description: Current fault policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FaultPolicy"
     put:
       summary: Replace active fault-injection policy at runtime
       requestBody:
@@ -102,14 +157,24 @@ paths:
       responses:
         "200":
           description: Updated fault policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FaultPolicy"
         "400":
-          description: Invalid fault policy
+          description: Invalid fault policy or malformed JSON
+        "413":
+          description: Request body exceeds 1 MiB limit
   /admin/reset:
     post:
       summary: Clear all recorded transfers and restore default accept policy
       responses:
         "200":
           description: Reset policy state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FaultPolicy"
 components:
   schemas:
     FaultRule:
@@ -129,6 +194,7 @@ components:
           type: number
           minimum: 0
           maximum: 1
+          description: "0 (omitted) applies the fault deterministically (100%) when mode != accept; values in (0, 1] apply probabilistically via seeded PRNG."
     FaultPolicy:
       allOf:
         - $ref: "#/components/schemas/FaultRule"
@@ -140,3 +206,25 @@ components:
               type: object
               additionalProperties:
                 $ref: "#/components/schemas/FaultRule"
+    StatementEntry:
+      type: object
+      properties:
+        uetr: { type: string, format: uuid }
+        end_to_end_id: { type: string }
+        debtor_iban: { type: string }
+        creditor_iban: { type: string }
+        creditor_bic: { type: string }
+        amount_minor: { type: integer }
+        currency: { type: string }
+        settled_at: { type: string, format: date-time }
+    Camt053Statement:
+      type: object
+      properties:
+        generated_at: { type: string, format: date-time }
+        entry_count: { type: integer }
+        total_minor: { type: integer }
+        currency: { type: string }
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatementEntry"

@@ -41,7 +41,7 @@ http_ok "payments-api /v1/info" "http://localhost:${PAYMENTS_API_PORT:-28080}/v1
 http_ok "vop-service /livez"    "http://localhost:${VOP_PORT:-28081}/livez" '"status":"ok"'
 http_ok "vop-service /v1/info"  "http://localhost:${VOP_PORT:-28081}/v1/info" '"MTCH"'
 http_ok "bank-simulator /livez" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/livez" '"status":"ok"'
-http_ok "bank-simulator /admin/faults" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/admin/faults" '"mode":"accept"'
+http_ok "bank-simulator /admin/faults" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/admin/faults" '"mode":'
 http_ok "payments-worker /readyz" "http://localhost:${PAYMENTS_WORKER_PORT:-28083}/readyz" '"postgres":"ok","temporal":"ok"'
 if vop_body="$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
   -d '{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez"}' \

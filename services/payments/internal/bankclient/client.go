@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -23,32 +24,52 @@ import (
 const (
 	defaultTimeout   = 8 * time.Second
 	maxResponseBytes = 4 << 20 // 4 MiB
+	maxErrDetailLen  = 256
 )
 
 // Client calls the receiving-PSP bank simulator via ISO 20022 XML endpoints.
-// It performs ZERO internal retries so Temporal workflow policies remain the
-// single source of truth (never blindly retrying pacs.008).
+// It performs ZERO internal retries and refuses HTTP redirects so Temporal
+// workflow policies remain the single source of truth (never blindly retrying pacs.008).
 type Client struct {
 	baseURL string
+	timeout time.Duration
 	http    *http.Client
 	now     func() time.Time
 }
 
-// New constructs a Client targeting baseURL.
+// New constructs a Client targeting baseURL with a dedicated pooled transport
+// and disabled HTTP redirects.
 func New(baseURL string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   3 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		http:    &http.Client{Timeout: timeout},
-		now:     func() time.Time { return time.Now().UTC() },
+		timeout: timeout,
+		http: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 
 // SendPacs008 marshals an ISO 20022 pacs.008.001.08 credit transfer and posts
 // it to /iso20022/pacs008. Any 5xx or transport failure maps to uncertain
-// outcome (error or StatusUncertain) without retrying.
+// outcome without retrying.
 func (c *Client) SendPacs008(ctx context.Context, req workflow.Pacs008Dispatch) (workflow.PSPDispatchResult, error) {
 	now := c.now()
 	txID := compactID(req.PaymentID)
@@ -164,14 +185,16 @@ func (c *Client) SendPacs004Return(ctx context.Context, req workflow.Pacs004Retu
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("bankclient: pacs.004 returned HTTP %d: %s", status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("bankclient: pacs.004 returned HTTP %d: %s", status, truncateDetail(body))
 	}
 	return nil
 }
 
 // FetchStatement retrieves the receiving PSP's camt.053 settlement statement.
 func (c *Client) FetchStatement(ctx context.Context) (banksim.Camt053Statement, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/iso20022/camt053", nil)
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.baseURL+"/iso20022/camt053", nil)
 	if err != nil {
 		return banksim.Camt053Statement{}, fmt.Errorf("bankclient: build camt.053 request: %w", err)
 	}
@@ -180,7 +203,7 @@ func (c *Client) FetchStatement(ctx context.Context) (banksim.Camt053Statement, 
 		return banksim.Camt053Statement{}, fmt.Errorf("bankclient: fetch camt.053: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := readBoundedResponse(resp.Body)
 	if err != nil {
 		return banksim.Camt053Statement{}, fmt.Errorf("bankclient: read camt.053: %w", err)
 	}
@@ -214,7 +237,7 @@ func (c *Client) postForPacs002(
 		return workflow.PSPDispatchResult{Outcome: workflow.StatusUncertain, ReasonCode: "PSP_5XX"}, nil
 	}
 	if status != http.StatusOK {
-		return workflow.PSPDispatchResult{}, fmt.Errorf("bankclient: %s returned HTTP %d: %s", path, status, strings.TrimSpace(string(body)))
+		return workflow.PSPDispatchResult{}, fmt.Errorf("bankclient: %s returned HTTP %d: %s", path, status, truncateDetail(body))
 	}
 	var p2 iso20022.Pacs002Document
 	if err := iso20022.UnmarshalDocument(body, iso20022.NamespacePacs002, &p2); err != nil {
@@ -222,6 +245,9 @@ func (c *Client) postForPacs002(
 	}
 	if err := iso20022.ValidatePacs002(&p2); err != nil {
 		return workflow.PSPDispatchResult{}, fmt.Errorf("bankclient: invalid pacs.002: %w", err)
+	}
+	if len(p2.Body.TxInfAndSts) != 1 {
+		return workflow.PSPDispatchResult{}, fmt.Errorf("bankclient: pacs.002 must contain 1 status entry (got %d)", len(p2.Body.TxInfAndSts))
 	}
 	tx := p2.Body.TxInfAndSts[0]
 	if tx.OrgnlUETR != expectedUETR.String() {
@@ -242,7 +268,9 @@ func (c *Client) postForPacs002(
 }
 
 func (c *Client) doXML(ctx context.Context, path string, payload []byte, traceParent string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	reqCtx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, fmt.Errorf("bankclient: build %s request: %w", path, err)
 	}
@@ -256,11 +284,37 @@ func (c *Client) doXML(ctx context.Context, path string, payload []byte, tracePa
 		return 0, nil, fmt.Errorf("bankclient: post %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := readBoundedResponse(resp.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("bankclient: read %s response: %w", path, err)
 	}
 	return resp.StatusCode, body, nil
+}
+
+func (c *Client) withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, c.timeout)
+}
+
+func readBoundedResponse(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("response exceeded %d bytes", maxResponseBytes)
+	}
+	return body, nil
+}
+
+func truncateDetail(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if len(s) > maxErrDetailLen {
+		return s[:maxErrDetailLen] + "..."
+	}
+	return s
 }
 
 func compactID(id uuid.UUID) string {

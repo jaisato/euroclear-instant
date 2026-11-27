@@ -216,19 +216,103 @@ func TestSimulatorModesIdempotencyAndStatement(t *testing.T) {
 	}
 }
 
-func TestTimeout12sCallerCancelStillPersistsLateACCP(t *testing.T) {
+func TestTimeout12sCallerCancelPersistsOnlyAfterRemainingDelay(t *testing.T) {
 	sim := banksim.New()
-	_ = sim.SetPolicy(banksim.FaultPolicy{FaultRule: banksim.FaultRule{Mode: banksim.ModeTimeout12s, LatencyMS: 500}})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer sim.Close()
+	_ = sim.SetPolicy(banksim.FaultPolicy{FaultRule: banksim.FaultRule{Mode: banksim.ModeTimeout12s, LatencyMS: 120}})
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
 
 	u := uuid.NewString()
 	if _, err := sim.HandlePacs008(ctx, samplePacs008(u, "E2E-LATE", "COBADEFFXXX", 9_000)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
-	q, err := sim.HandlePacs028(samplePacs028(u, "E2E-LATE"))
-	if err != nil || q.Body.TxInfAndSts[0].TxSts != "ACCP" {
-		t.Fatalf("pacs.028 should observe late ACCP: %+v %v", q, err)
+	// Immediately after caller cancel, remaining delay has NOT elapsed yet -> NOOR.
+	qEarly, err := sim.HandlePacs028(samplePacs028(u, "E2E-LATE"))
+	if err != nil || qEarly.Body.TxInfAndSts[0].TxSts != "RJCT" {
+		t.Fatalf("early pacs.028 should not see ACCP yet: %+v %v", qEarly, err)
+	}
+	// After remaining delay elapses, pacs.028 observes late ACCP.
+	time.Sleep(140 * time.Millisecond)
+	qLate, err := sim.HandlePacs028(samplePacs028(u, "E2E-LATE"))
+	if err != nil || qLate.Body.TxInfAndSts[0].TxSts != "ACCP" {
+		t.Fatalf("late pacs.028 should observe ACCP: %+v %v", qLate, err)
+	}
+}
+
+func TestConcurrentDuplicatePacs008Coalesces(t *testing.T) {
+	sim := banksim.New()
+	defer sim.Close()
+	_ = sim.SetPolicy(banksim.FaultPolicy{FaultRule: banksim.FaultRule{Mode: banksim.ModeDelay, LatencyMS: 30}})
+
+	u := uuid.NewString()
+	doc := samplePacs008(u, "E2E-CONC", "COBADEFFXXX", 3_300)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			out, err := sim.HandlePacs008(context.Background(), doc)
+			if err == nil && out.StatusReport.Body.TxInfAndSts[0].TxSts != "ACCP" {
+				err = errors.New("unexpected status")
+			}
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent HandlePacs008: %v", err)
+		}
+	}
+	if rec, ok := sim.GetTransfer(u); !ok || rec.DeliveryCount != 2 {
+		t.Fatalf("expected coalesced DeliveryCount=2, got %+v ok=%v", rec, ok)
+	}
+}
+
+func TestMultiTxRejectedAndResetCancelsDelayedCommit(t *testing.T) {
+	fixed := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	sim := banksim.New(banksim.WithClock(func() time.Time { return fixed }))
+	defer sim.Close()
+
+	// Multi-tx batches rejected on all 4 ISO endpoints.
+	p8 := samplePacs008(uuid.NewString(), "E2E-M1", "COBADEFFXXX", 100)
+	p8.Body.GrpHdr.NbOfTxs = "2"
+	p8.Body.CdtTrfTxInf = append(p8.Body.CdtTrfTxInf, p8.Body.CdtTrfTxInf[0])
+	if _, err := sim.HandlePacs008(context.Background(), p8); err == nil {
+		t.Fatal("expected multi-tx pacs008 error")
+	}
+	p28 := samplePacs028(uuid.NewString(), "E2E-M1")
+	p28.Body.TxInf = append(p28.Body.TxInf, p28.Body.TxInf[0])
+	if _, err := sim.HandlePacs028(p28); err == nil {
+		t.Fatal("expected multi-tx pacs028 error")
+	}
+	p4 := samplePacs004(uuid.NewString(), "E2E-M1", 100)
+	p4.Body.GrpHdr.NbOfTxs = "2"
+	p4.Body.TxInf = append(p4.Body.TxInf, p4.Body.TxInf[0])
+	if err := sim.HandlePacs004(p4); err == nil {
+		t.Fatal("expected multi-tx pacs004 error")
+	}
+	c56 := sampleCamt056(uuid.NewString(), "E2E-M1", 100)
+	c56.Body.Undrlyg.TxInf = append(c56.Body.Undrlyg.TxInf, c56.Body.Undrlyg.TxInf[0])
+	if err := sim.HandleCamt056(c56); err == nil {
+		t.Fatal("expected multi-tx camt056 error")
+	}
+
+	// Equal-timestamp statement sorting tie-breaks by UETR.
+	_, _ = sim.HandlePacs008(context.Background(), samplePacs008(uuid.NewString(), "E2E-T1", "COBADEFFXXX", 100))
+	_, _ = sim.HandlePacs008(context.Background(), samplePacs008(uuid.NewString(), "E2E-T2", "COBADEFFXXX", 200))
+	if stmt := sim.Statement(); stmt.EntryCount != 2 || stmt.Entries[0].UETR >= stmt.Entries[1].UETR {
+		t.Fatalf("statement not sorted by UETR tie-break: %+v", stmt)
+	}
+
+	// Reset cancels pending background timeout_12s commit cleanly.
+	_ = sim.SetPolicy(banksim.FaultPolicy{FaultRule: banksim.FaultRule{Mode: banksim.ModeTimeout12s, LatencyMS: 200}})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	u := uuid.NewString()
+	_, _ = sim.HandlePacs008(ctx, samplePacs008(u, "E2E-RST", "COBADEFFXXX", 500))
+	sim.Reset()
+	time.Sleep(30 * time.Millisecond)
+	if _, ok := sim.GetTransfer(u); ok {
+		t.Fatal("reset should have cancelled background commit")
 	}
 }
 
@@ -278,6 +362,11 @@ func TestHTTPHandlerEndToEnd(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/admin/faults", strings.NewReader(`{"mode":"bad"}`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad mode = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/admin/faults", strings.NewReader(`{"mode":"accept"} trailing`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("trailing json = %d", rec.Code)
 	}
 
 	// POST pacs.008 -> XML pacs.002 + X-BankSim-Duplicate-Ack.

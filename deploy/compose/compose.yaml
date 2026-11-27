@@ -2,7 +2,7 @@
 #
 # Profiles:
 #   infra  PostgreSQL (logical WAL), Redis, Redpanda (+ Console), Temporal (+ UI)
-#   apps   payments-api (Go), vop-service (Rust), console (Next.js)
+#   apps   payments-api, payments-worker, bank-simulator (Go), vop-service (Rust), console (Next.js)
 #   jobs   one-shot batch jobs (sanctions-screener)
 #   obs    grafana/otel-lgtm: OTel Collector + Prometheus + Tempo + Loki + Grafana
 #   chaos  Toxiproxy for network fault injection

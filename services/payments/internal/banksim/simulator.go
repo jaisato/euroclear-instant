@@ -34,6 +34,10 @@ type Simulator struct {
 	policy    FaultPolicy
 	rng       *rand.Rand
 	transfers map[string]*TransferRecord
+	inflight  map[string]chan struct{}
+	resetGen  uint64
+	resetCh   chan struct{}
+	msgSeq    uint64
 	rules     iso20022.Rules
 	now       func() time.Time
 	sleep     func(ctx context.Context, d time.Duration) error
@@ -67,6 +71,8 @@ func New(opts ...Option) *Simulator {
 		policy:    p,
 		rng:       newSeededRNG(p.Seed),
 		transfers: make(map[string]*TransferRecord),
+		inflight:  make(map[string]chan struct{}),
+		resetCh:   make(chan struct{}),
 		rules:     iso20022.DefaultRules(),
 		now:       func() time.Time { return time.Now().UTC() },
 		sleep:     contextSleep,
@@ -118,46 +124,91 @@ func (s *Simulator) SetPolicy(p FaultPolicy) error {
 	return nil
 }
 
-// Reset clears all stored transfers and restores DefaultPolicy().
+// Reset clears all stored transfers, cancels pending delayed background commits,
+// and restores DefaultPolicy().
 func (s *Simulator) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	close(s.resetCh)
+	s.resetGen++
+	s.resetCh = make(chan struct{})
 	s.policy = DefaultPolicy()
 	s.rng = newSeededRNG(s.policy.Seed)
 	s.transfers = make(map[string]*TransferRecord)
 }
 
-// HandlePacs008 validates an incoming pacs.008.001.08 credit transfer, applies
-// the active fault rule, records idempotent transfer state by UETR, and builds
-// the ISO 20022 pacs.002.001.10 response.
+// Close cancels any pending background late-settlement timers on shutdown.
+func (s *Simulator) Close() {
+	s.Reset()
+}
+
+// HandlePacs008 validates an incoming single-transaction pacs.008.001.08
+// credit transfer, applies the active fault rule, coalesces concurrent
+// duplicate UETRs onto a single decision, records idempotent transfer state,
+// and builds the ISO 20022 pacs.002.001.10 response.
 func (s *Simulator) HandlePacs008(ctx context.Context, doc *iso20022.Pacs008Document) (Pacs008Outcome, error) {
 	if err := iso20022.ValidatePacs008(doc, s.rules); err != nil {
 		return Pacs008Outcome{}, err
 	}
+	if len(doc.Body.CdtTrfTxInf) != 1 {
+		return Pacs008Outcome{}, fmt.Errorf("%w: SCT Inst requires exactly 1 transaction (got %d)", iso20022.ErrRuleViolation, len(doc.Body.CdtTrfTxInf))
+	}
 	tx := doc.Body.CdtTrfTxInf[0]
+	uetr := tx.PmtID.UETR
 
-	// Determine effective rule and check existing UETR idempotency under lock.
-	s.mu.Lock()
-	if existing, ok := s.transfers[tx.PmtID.UETR]; ok {
-		existing.DeliveryCount++
-		rec := *existing
-		now := s.now()
+	// Coalesce concurrent duplicates for the same UETR before drawing RNG or sleeping.
+	var (
+		mode       string
+		latency    time.Duration
+		rejectCode string
+		gen        uint64
+		resetCh    chan struct{}
+		doneCh     chan struct{}
+	)
+	for {
+		s.mu.Lock()
+		if existing, ok := s.transfers[uetr]; ok {
+			existing.DeliveryCount++
+			rec := *existing
+			report := s.buildPacs002Locked(rec)
+			s.mu.Unlock()
+			return Pacs008Outcome{StatusReport: report}, nil
+		}
+		if waitCh, busy := s.inflight[uetr]; busy {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return Pacs008Outcome{}, ctx.Err()
+			case <-waitCh:
+				continue
+			}
+		}
+
+		doneCh = make(chan struct{})
+		s.inflight[uetr] = doneCh
+		gen = s.resetGen
+		resetCh = s.resetCh
+		rule := s.effectiveRuleLocked(tx.CdtrAgt.FinInstnID.BICFI)
+		applyFault := rule.Mode != ModeAccept && (rule.FailureRate == 0 || s.rng.Float64() < rule.FailureRate)
+		mode = ModeAccept
+		if applyFault {
+			mode = rule.Mode
+		}
+		latency = time.Duration(rule.LatencyMS) * time.Millisecond
+		if mode == ModeTimeout12s && latency == 0 {
+			latency = time.Duration(DefaultTimeoutLatency) * time.Millisecond
+		}
+		rejectCode = rule.RejectCode
 		s.mu.Unlock()
-		return Pacs008Outcome{StatusReport: buildPacs002(rec, now)}, nil
+		break
 	}
 
-	rule := s.effectiveRuleLocked(tx.CdtrAgt.FinInstnID.BICFI)
-	applyFault := rule.Mode != ModeAccept && (rule.FailureRate == 0 || s.rng.Float64() < rule.FailureRate)
-	mode := ModeAccept
-	if applyFault {
-		mode = rule.Mode
-	}
-	latency := time.Duration(rule.LatencyMS) * time.Millisecond
-	if mode == ModeTimeout12s && latency == 0 {
-		latency = time.Duration(DefaultTimeoutLatency) * time.Millisecond
-	}
-	rejectCode := rule.RejectCode
-	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, uetr)
+		close(doneCh)
+		s.mu.Unlock()
+	}()
 
 	// Partition drops the message BEFORE persisting anything on the receiving PSP.
 	if mode == ModePartition {
@@ -169,13 +220,16 @@ func (s *Simulator) HandlePacs008(ctx context.Context, doc *iso20022.Pacs008Docu
 		return Pacs008Outcome{}, ErrSimulatedPartition
 	}
 
-	// Delay / timeout_12s sleep outside the mutex so concurrent transfers are never blocked.
-	if (mode == ModeDelay || mode == ModeTimeout12s) && latency > 0 {
+	// Honour configured latency on any mode outside the mutex.
+	if latency > 0 {
+		start := time.Now()
 		if err := s.sleep(ctx, latency); err != nil {
-			// For timeout_12s: even if caller's 9 s HTTP request timed out, a real
-			// receiving bank may have settled late — persist ACCP so pacs.028 reveals truth.
+			// For timeout_12s: if caller timed out early (e.g. 8 s HTTP timeout),
+			// finish the remaining delay in the background before persisting ACCP
+			// so pacs.028 does NOT see ACCP inside the 10 s SLA window.
 			if mode == ModeTimeout12s {
-				s.persistTransfer(tx, "ACCP", "")
+				remaining := latency - time.Since(start)
+				go s.persistAfterDelay(gen, resetCh, remaining, tx)
 			}
 			return Pacs008Outcome{}, err
 		}
@@ -188,7 +242,11 @@ func (s *Simulator) HandlePacs008(ctx context.Context, doc *iso20022.Pacs008Docu
 		reason = rejectCode
 	}
 
-	rec := s.persistTransfer(tx, status, reason)
+	rec, report, ok := s.persistTransfer(gen, tx, status, reason)
+	if !ok {
+		return Pacs008Outcome{}, ErrSimulatedPartition
+	}
+	_ = rec
 
 	// Drop commits ACCP locally and then fails the HTTP response so pacs.028
 	// discovers that the transfer actually settled.
@@ -197,44 +255,58 @@ func (s *Simulator) HandlePacs008(ctx context.Context, doc *iso20022.Pacs008Docu
 	}
 
 	return Pacs008Outcome{
-		StatusReport: buildPacs002(rec, s.now()),
+		StatusReport: report,
 		DuplicateAck: mode == ModeDuplicateAck,
 	}, nil
 }
 
-// HandlePacs028 validates a pacs.028.001.03 inquiry and returns a pacs.002.001.10
-// reflecting the receiving PSP's persisted truth for OrgnlUETR.
+func (s *Simulator) persistAfterDelay(gen uint64, resetCh <-chan struct{}, d time.Duration, tx iso20022.CreditTransferTx) {
+	if d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-resetCh:
+			return
+		case <-timer.C:
+		}
+	}
+	s.persistTransfer(gen, tx, "ACCP", "")
+}
+
+// HandlePacs028 validates a single-tx pacs.028.001.03 inquiry and returns a
+// pacs.002.001.10 reflecting the receiving PSP's persisted truth for OrgnlUETR.
 func (s *Simulator) HandlePacs028(doc *iso20022.Pacs028Document) (*iso20022.Pacs002Document, error) {
 	if err := iso20022.ValidatePacs028(doc); err != nil {
 		return nil, err
 	}
+	if len(doc.Body.TxInf) != 1 {
+		return nil, fmt.Errorf("%w: pacs.028 inquiry requires exactly 1 transaction (got %d)", iso20022.ErrRuleViolation, len(doc.Body.TxInf))
+	}
 	q := doc.Body.TxInf[0]
 
 	s.mu.Lock()
-	existing, ok := s.transfers[q.OrgnlUETR]
-	now := s.now()
-	var rec TransferRecord
-	if ok {
-		rec = *existing
-	} else {
-		rec = TransferRecord{
-			UETR:       q.OrgnlUETR,
-			EndToEndID: q.OrgnlEndToEndID,
-			TxID:       q.OrgnlTxID,
-			Status:     "RJCT",
-			ReasonCode: "NOOR",
-			SettledAt:  now,
-		}
+	defer s.mu.Unlock()
+	if existing, ok := s.transfers[q.OrgnlUETR]; ok {
+		return s.buildPacs002Locked(*existing), nil
 	}
-	s.mu.Unlock()
-
-	return buildPacs002(rec, now), nil
+	rec := TransferRecord{
+		UETR:       q.OrgnlUETR,
+		EndToEndID: q.OrgnlEndToEndID,
+		TxID:       q.OrgnlTxID,
+		Status:     "RJCT",
+		ReasonCode: "NOOR",
+		SettledAt:  s.now(),
+	}
+	return s.buildPacs002Locked(rec), nil
 }
 
 // HandlePacs004 validates and records an incoming pacs.004.001.09 return request.
 func (s *Simulator) HandlePacs004(doc *iso20022.Pacs004Document) error {
 	if err := iso20022.ValidatePacs004(doc, s.rules); err != nil {
 		return err
+	}
+	if len(doc.Body.TxInf) != 1 {
+		return fmt.Errorf("%w: pacs.004 requires exactly 1 transaction (got %d)", iso20022.ErrRuleViolation, len(doc.Body.TxInf))
 	}
 	tx := doc.Body.TxInf[0]
 	s.mu.Lock()
@@ -249,6 +321,9 @@ func (s *Simulator) HandlePacs004(doc *iso20022.Pacs004Document) error {
 func (s *Simulator) HandleCamt056(doc *iso20022.Camt056Document) error {
 	if err := iso20022.ValidateCamt056(doc, s.rules); err != nil {
 		return err
+	}
+	if len(doc.Body.Undrlyg.TxInf) != 1 {
+		return fmt.Errorf("%w: camt.056 requires exactly 1 transaction (got %d)", iso20022.ErrRuleViolation, len(doc.Body.Undrlyg.TxInf))
 	}
 	tx := doc.Body.Undrlyg.TxInf[0]
 	s.mu.Lock()
@@ -311,12 +386,15 @@ func (s *Simulator) GetTransfer(uetr string) (TransferRecord, bool) {
 	return *rec, true
 }
 
-func (s *Simulator) persistTransfer(tx iso20022.CreditTransferTx, status, reason string) TransferRecord {
+func (s *Simulator) persistTransfer(gen uint64, tx iso20022.CreditTransferTx, status, reason string) (TransferRecord, *iso20022.Pacs002Document, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.resetGen != gen {
+		return TransferRecord{}, nil, false
+	}
 	if existing, ok := s.transfers[tx.PmtID.UETR]; ok {
 		existing.DeliveryCount++
-		return *existing
+		return *existing, s.buildPacs002Locked(*existing), true
 	}
 	rec := &TransferRecord{
 		UETR:          tx.PmtID.UETR,
@@ -334,7 +412,7 @@ func (s *Simulator) persistTransfer(tx iso20022.CreditTransferTx, status, reason
 		DeliveryCount: 1,
 	}
 	s.transfers[rec.UETR] = rec
-	return *rec
+	return *rec, s.buildPacs002Locked(*rec), true
 }
 
 func (s *Simulator) effectiveRuleLocked(creditorBIC string) FaultRule {
@@ -355,8 +433,10 @@ func clonePolicy(p FaultPolicy) FaultPolicy {
 	return cp
 }
 
-func buildPacs002(rec TransferRecord, now time.Time) *iso20022.Pacs002Document {
-	msgID := fmt.Sprintf("P2-%d", now.UnixNano())
+func (s *Simulator) buildPacs002Locked(rec TransferRecord) *iso20022.Pacs002Document {
+	s.msgSeq++
+	now := s.now()
+	msgID := fmt.Sprintf("P2-%d-%d", s.msgSeq, now.Unix())
 	if len(msgID) > 35 {
 		msgID = msgID[:35]
 	}

@@ -3,9 +3,12 @@ package banksim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
+	"time"
 
 	sim "github.com/jaisato/euroclear-instant/services/payments/internal/banksim"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
@@ -26,6 +29,9 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	if err != nil {
 		return err
 	}
+	if strings.EqualFold(cfg.Environment, "production") {
+		return errors.New("banksim: refusing to start unauthenticated simulator in production environment")
+	}
 	if listen == nil {
 		listen = net.Listen
 	}
@@ -36,9 +42,14 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		return fmt.Errorf("banksim: listen on %s: %w", cfg.HTTPAddr, err)
 	}
 
-	handler := sim.NewHandler(sim.New(), cfg.Environment, logger)
+	s := sim.New()
+	defer s.Close()
+	srv := httpserver.New(sim.NewHandler(s, cfg.Environment, logger))
+	// Allow simulated delays up to MaxLatencyMS (60 s) without WriteTimeout aborting responses.
+	srv.WriteTimeout = 70 * time.Second
+
 	logger.InfoContext(ctx, "bank-simulator started", "addr", ln.Addr().String())
-	err = httpserver.Serve(ctx, httpserver.New(handler), ln, cfg.ShutdownTimeout)
+	err = httpserver.Serve(ctx, srv, ln, cfg.ShutdownTimeout)
 	logger.InfoContext(context.WithoutCancel(ctx), "bank-simulator stopped")
 	return err
 }

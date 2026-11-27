@@ -2,13 +2,16 @@ package banksim
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
@@ -24,9 +27,10 @@ func NewHandler(sim *Simulator, env string, logger *slog.Logger) http.Handler {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
 
 	healthMux := http.NewServeMux()
-	health.NewHandler(0, logger).Register(healthMux)
+	health.NewHandler(2*time.Second, logger).Register(healthMux)
 	r.Handle("/livez", healthMux)
 	r.Handle("/readyz", healthMux)
 
@@ -50,7 +54,7 @@ func NewHandler(sim *Simulator, env string, logger *slog.Logger) http.Handler {
 			switch {
 			case errors.Is(err, ErrSimulatedDrop), errors.Is(err, ErrSimulatedPartition):
 				writeProblem(w, http.StatusServiceUnavailable, err.Error())
-			case errors.Is(err, req.Context().Err()):
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 				writeProblem(w, http.StatusGatewayTimeout, err.Error())
 			default:
 				writeProblem(w, http.StatusBadRequest, err.Error())
@@ -110,9 +114,8 @@ func NewHandler(sim *Simulator, env string, logger *slog.Logger) http.Handler {
 	})
 
 	r.Put("/admin/faults", func(w http.ResponseWriter, req *http.Request) {
-		body, err := readBody(w, req)
-		if err != nil {
-			writeProblem(w, http.StatusRequestEntityTooLarge, "request body too large")
+		body, ok := readBoundedBody(w, req)
+		if !ok {
 			return
 		}
 		var policy FaultPolicy
@@ -120,6 +123,10 @@ func NewHandler(sim *Simulator, env string, logger *slog.Logger) http.Handler {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&policy); err != nil {
 			writeProblem(w, http.StatusBadRequest, "invalid fault policy JSON: "+err.Error())
+			return
+		}
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			writeProblem(w, http.StatusBadRequest, "invalid fault policy JSON: trailing data")
 			return
 		}
 		if err := sim.SetPolicy(policy); err != nil {
@@ -138,9 +145,8 @@ func NewHandler(sim *Simulator, env string, logger *slog.Logger) http.Handler {
 }
 
 func decodeXMLBody(w http.ResponseWriter, req *http.Request, ns string, dst any) bool {
-	body, err := readBody(w, req)
-	if err != nil {
-		writeProblem(w, http.StatusRequestEntityTooLarge, "request body too large")
+	body, ok := readBoundedBody(w, req)
+	if !ok {
 		return false
 	}
 	if err := iso20022.UnmarshalDocument(body, ns, dst); err != nil {
@@ -150,10 +156,20 @@ func decodeXMLBody(w http.ResponseWriter, req *http.Request, ns string, dst any)
 	return true
 }
 
-func readBody(w http.ResponseWriter, req *http.Request) ([]byte, error) {
+func readBoundedBody(w http.ResponseWriter, req *http.Request) ([]byte, bool) {
 	req.Body = http.MaxBytesReader(w, req.Body, maxBodyBytes)
 	defer func() { _ = req.Body.Close() }()
-	return io.ReadAll(req.Body)
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeProblem(w, http.StatusBadRequest, "failed to read request body")
+		}
+		return nil, false
+	}
+	return body, true
 }
 
 func writeXML(w http.ResponseWriter, status int, doc any) {

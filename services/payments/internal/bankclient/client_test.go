@@ -228,4 +228,40 @@ func TestClientErrorHandlingAndUETRMismatch(t *testing.T) {
 	if _, err := deadCli.FetchStatement(ctx); err == nil {
 		t.Fatal("expected transport error on FetchStatement")
 	}
+
+	// HTTP redirects (307) must NOT be followed so pacs.008 is never silently replayed.
+	var hits int
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, "/iso20022/pacs008", http.StatusTemporaryRedirect)
+	}))
+	defer redirSrv.Close()
+	redirCli := bankclient.New(redirSrv.URL, time.Second)
+	dCtx, dCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer dCancel()
+	if _, err := redirCli.SendPacs008(dCtx, sampleDispatch(u)); err == nil || hits != 1 {
+		t.Fatalf("redirect must not be followed: hits=%d err=%v", hits, err)
+	}
+
+	// Oversized response body (>4 MiB) and long error body truncation.
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/iso20022/pacs004" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(string(make([]byte, 400))))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, (4<<20)+10))
+	}))
+	defer bigSrv.Close()
+	bigCli := bankclient.New(bigSrv.URL, 2*time.Second)
+	if _, err := bigCli.FetchStatement(ctx); err == nil {
+		t.Fatal("expected oversized response error on camt.053")
+	}
+	if _, err := bigCli.SendPacs008(ctx, sampleDispatch(u)); err == nil {
+		t.Fatal("expected oversized response error on pacs.008")
+	}
+	if err := bigCli.SendPacs004Return(ctx, workflow.Pacs004Return{PaymentID: d.PaymentID, UETR: u, EndToEndID: d.EndToEndID, AmountMinor: 100}); err == nil {
+		t.Fatal("expected truncated error on pacs.004")
+	}
 }
