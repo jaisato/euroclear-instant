@@ -22,7 +22,7 @@ http-body-util = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
-toml = "0.9"
+toml = "1.2"
 quick-xml = "0.42"
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -30,7 +30,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http = "1"
 tokio-postgres = { version = "0.7", features = ["with-uuid-1"] }
-criterion = { version = "0.7", default-features = false }
+criterion = { version = "0.8", default-features = false }
 proptest = "1"
 
 [workspace.lints.rust]
