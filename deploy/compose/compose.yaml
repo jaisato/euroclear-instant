@@ -3,6 +3,7 @@
 # Profiles:
 #   infra  PostgreSQL (logical WAL), Redis, Redpanda (+ Console), Temporal (+ UI)
 #   apps   payments-api (Go), vop-service (Rust), console (Next.js)
+#   jobs   one-shot batch jobs (sanctions-screener)
 #   obs    grafana/otel-lgtm: OTel Collector + Prometheus + Tempo + Loki + Grafana
 #   chaos  Toxiproxy for network fault injection
 #
@@ -212,6 +213,7 @@ services:
       disable: true
     depends_on:
       payments-api: { condition: service_healthy }
+      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     restart: "no"
 
