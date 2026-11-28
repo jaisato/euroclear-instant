@@ -66,6 +66,9 @@ func (r Rules) withDefaults() Rules {
 	if r.DedupTTL <= 0 {
 		r.DedupTTL = d.DedupTTL
 	}
+	if r.DedupTTL < r.WindowDuration {
+		r.DedupTTL = r.WindowDuration
+	}
 	return r
 }
 

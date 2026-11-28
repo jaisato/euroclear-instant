@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -19,11 +20,17 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// SaveAlerts inserts alerts idempotently (ON CONFLICT (event_id, rule_code) DO NOTHING).
+// SaveAlerts inserts all alerts atomically in a single PostgreSQL transaction
+// using a batch with ON CONFLICT (event_id, rule_code) DO NOTHING.
 func (s *Store) SaveAlerts(ctx context.Context, alerts []Alert) error {
 	if s == nil || s.pool == nil {
 		return errors.New("fraud store: pool is nil")
 	}
+	if len(alerts) == 0 {
+		return nil
+	}
+
+	var batch pgx.Batch
 	for _, a := range alerts {
 		details := a.Details
 		if details == nil {
@@ -33,7 +40,7 @@ func (s *Store) SaveAlerts(ctx context.Context, alerts []Alert) error {
 		if err != nil {
 			return fmt.Errorf("fraud store: marshal details: %w", err)
 		}
-		if _, err := s.pool.Exec(ctx, `
+		batch.Queue(`
 			INSERT INTO fraud_alerts (
 				id, event_id, payment_id, debtor_account_id, creditor_iban,
 				rule_code, severity, amount_minor, window_count, window_sum_minor, details, created_at
@@ -41,9 +48,27 @@ func (s *Store) SaveAlerts(ctx context.Context, alerts []Alert) error {
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			ON CONFLICT (event_id, rule_code) DO NOTHING
 		`, a.ID, a.EventID, a.PaymentID, a.DebtorAccountID, a.CreditorIBAN,
-			a.RuleCode, a.Severity, a.AmountMinor, a.WindowCount, a.WindowSumMinor, rawDetails, a.CreatedAt); err != nil {
-			return fmt.Errorf("fraud store: insert alert %s: %w", a.RuleCode, err)
+			a.RuleCode, a.Severity, a.AmountMinor, a.WindowCount, a.WindowSumMinor, rawDetails, a.CreatedAt)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("fraud store: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	br := tx.SendBatch(ctx, &batch)
+	for i := range alerts {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return fmt.Errorf("fraud store: insert alert %s: %w", alerts[i].RuleCode, err)
 		}
+	}
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("fraud store: close batch: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("fraud store: commit alerts: %w", err)
 	}
 	return nil
 }
@@ -81,7 +106,9 @@ func (s *Store) ListRecent(ctx context.Context, limit int) ([]Alert, error) {
 			return nil, fmt.Errorf("fraud store: scan alert: %w", err)
 		}
 		if len(rawDetails) > 0 {
-			_ = json.Unmarshal(rawDetails, &a.Details)
+			if err := json.Unmarshal(rawDetails, &a.Details); err != nil {
+				return nil, fmt.Errorf("fraud store: decode details: %w", err)
+			}
 		}
 		out = append(out, a)
 	}

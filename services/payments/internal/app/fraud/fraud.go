@@ -77,16 +77,8 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	rdb := redis.NewClient(redisOpts)
 	defer func() { _ = rdb.Close() }()
 
-	relay, err := events.NewOutboxRelay(cfg.KafkaBrokers)
-	if err != nil {
-		return fmt.Errorf("fraud: kafka admin client: %w", err)
-	}
-	defer relay.Close()
-	if err := relay.EnsureTopic(ctx, events.TopicPaymentsEvents, 3); err != nil {
-		return fmt.Errorf("fraud: ensure topic %s: %w", events.TopicPaymentsEvents, err)
-	}
-	if err := relay.EnsureTopic(ctx, events.TopicFraudAlerts, 3); err != nil {
-		return fmt.Errorf("fraud: ensure topic %s: %w", events.TopicFraudAlerts, err)
+	if err := ensureTopics(ctx, cfg.KafkaBrokers); err != nil {
+		return err
 	}
 
 	kafkaCli, err := kgo.NewClient(
@@ -94,12 +86,13 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		kgo.ConsumerGroup(ConsumerGroup),
 		kgo.ConsumeTopics(events.TopicPaymentsEvents),
 		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 	)
 	if err != nil {
 		return fmt.Errorf("fraud: create kafka client: %w", err)
 	}
-	defer kafkaCli.Close()
+	defer kafkaCli.CloseAllowingRebalance()
 
 	proc := fraud.NewProcessor(
 		fraud.NewEvaluator(rdb, fraud.DefaultRules()),
@@ -115,6 +108,7 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 
 	mux := http.NewServeMux()
 	health.NewHandler(2*time.Second, logger,
+		health.NewChecker("kafka", kafkaCli.Ping),
 		health.NewChecker("postgres", pool.Ping),
 		health.NewChecker("redis", func(hctx context.Context) error { return rdb.Ping(hctx).Err() }),
 	).Register(mux)
@@ -146,4 +140,19 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		return fmt.Errorf("fraud: consume loop: %w", loopErr)
 	}
 	return httpErr
+}
+
+func ensureTopics(ctx context.Context, brokers []string) error {
+	relay, err := events.NewOutboxRelay(brokers)
+	if err != nil {
+		return fmt.Errorf("fraud: kafka admin client: %w", err)
+	}
+	defer relay.Close()
+	if err := relay.EnsureTopic(ctx, events.TopicPaymentsEvents, 3); err != nil {
+		return fmt.Errorf("fraud: ensure topic %s: %w", events.TopicPaymentsEvents, err)
+	}
+	if err := relay.EnsureTopic(ctx, events.TopicFraudAlerts, 3); err != nil {
+		return fmt.Errorf("fraud: ensure topic %s: %w", events.TopicFraudAlerts, err)
+	}
+	return nil
 }

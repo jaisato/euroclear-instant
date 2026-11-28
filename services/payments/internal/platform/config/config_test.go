@@ -84,6 +84,7 @@ func TestLoadErrors(t *testing.T) {
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
 		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid bank sim url":      {service: "svc", vars: map[string]string{"BANK_SIMULATOR_URL": "ftp://bank:8080"}, wantErr: "invalid BANK_SIMULATOR_URL"},
+		"invalid kafka broker":      {service: "svc", vars: map[string]string{"KAFKA_BROKERS": "http://redpanda:9092"}, wantErr: "invalid KAFKA_BROKERS"},
 		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid redis url scheme":  {service: "svc", vars: map[string]string{"REDIS_URL": "http://redis:6379"}, wantErr: "invalid REDIS_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},

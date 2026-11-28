@@ -78,12 +78,11 @@ func TestRedisLuaSlidingWindowVelocityExpiryAndConcurrentDedup(t *testing.T) {
 		t.Fatalf("d1 = %+v %v", d1, err)
 	}
 
-	// 2nd transfer (concurrent duplicate delivery of the EXACT same event_id):
-	// atomic Redis Lua SET NX guarantees exactly 1 goroutine evaluates and the
-	// other 7 observe Duplicate=true with zero double-counting!
+	// 2nd transfer (concurrent delivery of the EXACT same event_id before MarkCompleted):
+	// atomic Redis Lua ZADD NX guarantees win_key is mutated ONCE (count=2, sum=25,000)
+	// across all 8 concurrent callers — zero double-counting!
 	env2 := makeReservedEnv(acct, 15_000)
-	var processed atomic.Int32
-	var dupes atomic.Int32
+	var evaluated atomic.Int32
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Add(1)
@@ -94,16 +93,24 @@ func TestRedisLuaSlidingWindowVelocityExpiryAndConcurrentDedup(t *testing.T) {
 				t.Errorf("concurrent eval err: %v", err)
 				return
 			}
-			if d.Duplicate {
-				dupes.Add(1)
-			} else {
-				processed.Add(1)
+			if d.WindowCount != 2 || d.WindowSumMinor != 25_000 {
+				t.Errorf("double-counted window: %+v", d)
+				return
 			}
+			evaluated.Add(1)
 		}()
 	}
 	wg.Wait()
-	if processed.Load() != 1 || dupes.Load() != 7 {
-		t.Fatalf("atomic dedup failed: processed=%d dupes=%d", processed.Load(), dupes.Load())
+	if evaluated.Load() != 8 {
+		t.Fatalf("expected all 8 pre-completion retries to observe exact count=2/sum=25000, got %d", evaluated.Load())
+	}
+
+	// Once MarkCompleted succeeds, subsequent redeliveries return Duplicate=true.
+	if err := eval.MarkCompleted(ctx, env2); err != nil {
+		t.Fatalf("MarkCompleted: %v", err)
+	}
+	if dup, err := eval.Evaluate(ctx, env2); err != nil || !dup.Duplicate {
+		t.Fatalf("post-MarkCompleted redelivery = %+v %v, want Duplicate=true", dup, err)
 	}
 
 	// 3rd transfer (+10s, 30,000): breaches ALL THREE rules (count=3>2, sum=55,000>30,000, amount>=25,000)!
@@ -120,9 +127,27 @@ func TestRedisLuaSlidingWindowVelocityExpiryAndConcurrentDedup(t *testing.T) {
 		t.Fatalf("post-window expiry d4 = %+v %v", d4, err)
 	}
 
-	// Nil evaluator guard.
+	// Validation, DedupTTL clamp & nil guards.
+	_ = fraud.NewEvaluator(rdb, fraud.Rules{WindowDuration: time.Minute, DedupTTL: time.Second})
 	if _, err := fraud.NewEvaluator(nil, fraud.Rules{}).Evaluate(ctx, env2); err == nil {
 		t.Fatal("expected error for nil redis client")
+	}
+	if err := fraud.NewEvaluator(nil, fraud.Rules{}).MarkCompleted(ctx, env2); err == nil {
+		t.Fatal("expected MarkCompleted error for nil redis client")
+	}
+	cCtx0, cCancel0 := context.WithCancel(ctx)
+	cCancel0()
+	if err := eval.MarkCompleted(cCtx0, env2); err == nil {
+		t.Fatal("expected cancelled MarkCompleted error")
+	}
+	badEnv := env2
+	badEnv.EventID = uuid.Nil
+	if _, err := eval.Evaluate(ctx, badEnv); err == nil {
+		t.Fatal("expected error for nil event_id")
+	}
+	badAmt := makeReservedEnv(acct, 0)
+	if _, err := eval.Evaluate(ctx, badAmt); err == nil {
+		t.Fatal("expected error for non-positive amount")
 	}
 }
 
@@ -170,11 +195,12 @@ func TestEndToEndRedpandaConsumerToPostgresAndFraudAlertsTopic(t *testing.T) {
 		kgo.ConsumerGroup(groupID),
 		kgo.ConsumeTopics(events.TopicPaymentsEvents),
 		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
 	)
 	if err != nil {
 		t.Fatalf("consumer: %v", err)
 	}
-	defer consumer.Close()
+	defer consumer.CloseAllowingRebalance()
 
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	loopDone := make(chan error, 1)
@@ -289,13 +315,27 @@ func TestStorePublisherAndProcessorErrorPaths(t *testing.T) {
 	eval := fraud.NewEvaluator(rdb, fraud.Rules{HighValueThresholdMinor: 100})
 	env := makeReservedEnv(uuid.New(), 500)
 	raw, _ := json.Marshal(env.Payload)
+	// Regression test (Blocker 1): transient SaveAlerts failure leaves Redis in
+	// "pending" state; retrying the SAME event_id persists & publishes the exact
+	// deterministic alert without double-counting, and only then marks "done".
 	rec1, _ := events.ToKafkaRecord(ledger.OutboxEvent{
 		ID: uuid.New(), AggregateType: "payment", AggregateID: env.Payload.PaymentID.String(),
 		EventType: events.EventFundsReserved, Payload: raw,
 	})
 	procStoreErr := fraud.NewProcessor(eval, failingStore{err: errors.New("db down")}, nil, nil)
 	if _, err := procStoreErr.HandleRecord(ctx, rec1); err == nil {
-		t.Fatal("expected store error")
+		t.Fatal("expected store error on attempt 1")
+	}
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	st := fraud.NewStore(pool)
+	procRecover := fraud.NewProcessor(eval, st, nil, nil)
+	decRec, err := procRecover.HandleRecord(ctx, rec1)
+	if err != nil || decRec.Duplicate || decRec.WindowCount != 1 || len(decRec.Alerts) != 1 {
+		t.Fatalf("recovery retry failed: dec=%+v err=%v", decRec, err)
+	}
+	decDup, err := procRecover.HandleRecord(ctx, rec1)
+	if err != nil || !decDup.Duplicate {
+		t.Fatalf("third delivery after MarkCompleted should be Duplicate=true: %+v %v", decDup, err)
 	}
 
 	rec2, _ := events.ToKafkaRecord(ledger.OutboxEvent{
@@ -315,8 +355,9 @@ func TestStorePublisherAndProcessorErrorPaths(t *testing.T) {
 	}
 
 	// Store nil Details defaulting + DB constraint error + cancelled ListRecent.
-	pool := pgtest.Shared(t).NewDatabase(t, true)
-	st := fraud.NewStore(pool)
+	if err := st.SaveAlerts(ctx, nil); err != nil {
+		t.Fatalf("SaveAlerts empty: %v", err)
+	}
 	if err := st.SaveAlerts(ctx, []fraud.Alert{{
 		ID: uuid.New(), EventID: uuid.New(), PaymentID: uuid.New(), DebtorAccountID: uuid.New(),
 		CreditorIBAN: "DE89370400440532013000", RuleCode: fraud.RuleHighValueTransfer,
@@ -333,6 +374,9 @@ func TestStorePublisherAndProcessorErrorPaths(t *testing.T) {
 	}
 	if err := st.SaveAlerts(ctx, []fraud.Alert{{Details: map[string]any{"bad": make(chan int)}}}); err == nil {
 		t.Fatal("expected details marshal error")
+	}
+	if err := st.SaveAlerts(cCtx, []fraud.Alert{{ID: uuid.New(), EventID: uuid.New()}}); err == nil {
+		t.Fatal("expected cancelled SaveAlerts begin error")
 	}
 	if _, err := st.ListRecent(cCtx, 10); err == nil {
 		t.Fatal("expected cancelled ListRecent error")
@@ -354,17 +398,18 @@ func TestStorePublisherAndProcessorErrorPaths(t *testing.T) {
 		t.Fatal("expected cancelled PublishAlert error")
 	}
 
-	// ConsumeLoop handles store errors without crashing and exits cleanly on cancel.
+	// ConsumeLoop rewinds partition on transient store error without committing past failed offset.
 	badConsumer, err := kgo.NewClient(
 		kgo.SeedBrokers(cluster.Brokers...),
 		kgo.ConsumerGroup("fraud-err-"+uuid.NewString()),
 		kgo.ConsumeTopics(events.TopicPaymentsEvents),
 		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
 	)
 	if err != nil {
 		t.Fatalf("bad consumer: %v", err)
 	}
-	defer badConsumer.Close()
+	defer badConsumer.CloseAllowingRebalance()
 	errLoopCtx, errLoopCancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer errLoopCancel()
 	errProc := fraud.NewProcessor(fraud.NewEvaluator(rdb, fraud.Rules{HighValueThresholdMinor: 100}), failingStore{err: errors.New("db down")}, nil, nil)
