@@ -57,6 +57,10 @@ func TestParseAndValidateContractErrors(t *testing.T) {
 	}{
 		{"unknown event type", "UnknownEvent", []byte(`{}`)},
 		{"unknown json field", events.EventPaymentReverted, []byte(`{"extra":1}`)},
+		{"trailing json garbage", events.EventPaymentReverted, append(valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "E2E-1", "amount_minor": 100, "currency": "EUR"}), []byte(" garbage")...)},
+		{"reason too long", events.EventPaymentReverted, valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "E2E-1", "amount_minor": 100, "currency": "EUR", "reason": string(make([]byte, 141))})},
+		{"non-canonical lowercase IBAN", events.EventFundsReserved, valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "E2E-1", "amount_minor": 100, "currency": "EUR", "creditor_iban": "de89370400440532013000", "creditor_bic": "COBADEFFXXX"})},
+		{"non-canonical lowercase BIC", events.EventFundsReserved, valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "E2E-1", "amount_minor": 100, "currency": "EUR", "creditor_iban": "DE89370400440532013000", "creditor_bic": "cobadeffxxx"})},
 		{"missing uuids", events.EventPaymentReverted, valid(map[string]any{"end_to_end_id": "E2E-1", "amount_minor": 100, "currency": "EUR"})},
 		{"bad e2e", events.EventPaymentReverted, valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "//bad", "amount_minor": 100, "currency": "EUR"})},
 		{"zero amount", events.EventPaymentReverted, valid(map[string]any{"payment_id": uid, "uetr": uid, "debtor_account_id": uid, "end_to_end_id": "E2E-1", "amount_minor": 0, "currency": "EUR"})},
@@ -90,6 +94,41 @@ func TestParseAndValidateContractErrors(t *testing.T) {
 		t.Fatalf("bad event type header = %v", err)
 	}
 
+	// Debezium JsonConverter schemaless wire format (quoted headers + literal null traceparent) + key mismatch guard.
+	evID := uuid.New()
+	debeziumPayload := valid(map[string]any{
+		"payment_id":        uid,
+		"uetr":              uid,
+		"debtor_account_id": uid,
+		"end_to_end_id":     "E2E-DBZ",
+		"amount_minor":      500,
+		"currency":          "EUR",
+		"reason":            "TM01",
+	})
+	env, err := events.FromKafkaRecord(&kgo.Record{
+		Key:   []byte(uid.String()),
+		Value: debeziumPayload,
+		Headers: []kgo.RecordHeader{
+			{Key: events.HeaderEventID, Value: []byte(`"` + evID.String() + `"`)},
+			{Key: events.HeaderEventType, Value: []byte(`"PaymentUncertain"`)},
+			{Key: events.HeaderAggregateType, Value: []byte(`"payment"`)},
+			{Key: events.HeaderTraceParent, Value: []byte(`null`)},
+		},
+	})
+	if err != nil || env.EventID != evID || env.EventType != events.EventPaymentUncertain || env.TraceParent != "" {
+		t.Fatalf("debezium record decode = %+v %v", env, err)
+	}
+	if _, err := events.FromKafkaRecord(&kgo.Record{
+		Key:   []byte(uuid.NewString()), // mismatches payment_id!
+		Value: debeziumPayload,
+		Headers: []kgo.RecordHeader{
+			{Key: events.HeaderEventID, Value: []byte(evID.String())},
+			{Key: events.HeaderEventType, Value: []byte(events.EventPaymentUncertain)},
+		},
+	}); !errors.Is(err, events.ErrInvalidEvent) {
+		t.Fatalf("expected key mismatch error, got %v", err)
+	}
+
 	// Nil/empty broker validation.
 	if _, err := events.NewOutboxRelay(nil); err == nil {
 		t.Fatal("expected error for empty brokers")
@@ -109,10 +148,13 @@ func TestParseAndValidateContractErrors(t *testing.T) {
 // crashes before publishing) are relayed to Redpanda payments.events.v1
 // partitioned by aggregate_id with valid v1 payloads and W3C traceparent headers.
 func TestOutboxCrashRecoveryAndRedpandaContract(t *testing.T) {
+	// Start shared containers before starting the test deadline so cold pulls do not expire ctx.
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	cluster := redpandatest.Shared(t)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	pool := pgtest.Shared(t).NewDatabase(t, true)
 	ls := ledger.NewStore(pool)
 	svc := payments.NewService(pool, ls, idempotency.NewStore(pool), iso20022.DefaultRules())
 
@@ -187,12 +229,15 @@ func TestOutboxCrashRecoveryAndRedpandaContract(t *testing.T) {
 		t.Fatalf("ListOutbox = %d rows, err=%v", len(outboxRows), err)
 	}
 
-	cluster := redpandatest.Shared(t)
 	relay, err := events.NewOutboxRelay(cluster.Brokers)
 	if err != nil {
 		t.Fatalf("NewOutboxRelay: %v", err)
 	}
 	defer relay.Close()
+
+	if err := relay.EnsureTopic(ctx, "", 3); err == nil {
+		t.Fatal("expected blank topic error")
+	}
 
 	if err := relay.EnsureTopic(ctx, events.TopicPaymentsEvents, 3); err != nil {
 		t.Fatalf("EnsureTopic: %v", err)
@@ -233,6 +278,7 @@ func TestOutboxCrashRecoveryAndRedpandaContract(t *testing.T) {
 			t.Fatalf("poll fetches: %v", err)
 		}
 		fetches.EachRecord(func(rec *kgo.Record) {
+			received++
 			env, err := events.FromKafkaRecord(rec)
 			if err != nil {
 				t.Errorf("FromKafkaRecord failed: %v", err)
@@ -246,7 +292,6 @@ func TestOutboxCrashRecoveryAndRedpandaContract(t *testing.T) {
 			}
 			partitionsByPayment[env.AggregateID] = rec.Partition
 			gotByType[env.EventType]++
-			received++
 		})
 	}
 

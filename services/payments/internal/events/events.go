@@ -5,10 +5,13 @@
 package events
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -72,10 +75,13 @@ func ParseAndValidate(eventType string, raw []byte) (PaymentPayload, error) {
 		return PaymentPayload{}, fmt.Errorf("%w: unknown event_type %q", ErrInvalidEvent, eventType)
 	}
 	var p PaymentPayload
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return PaymentPayload{}, fmt.Errorf("%w: decode payload: %w", ErrInvalidEvent, err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return PaymentPayload{}, fmt.Errorf("%w: trailing data after payload JSON", ErrInvalidEvent)
 	}
 	if p.PaymentID == uuid.Nil || p.UETR == uuid.Nil || p.DebtorAccountID == uuid.Nil {
 		return PaymentPayload{}, fmt.Errorf("%w: payment_id, uetr, and debtor_account_id are required", ErrInvalidEvent)
@@ -89,23 +95,44 @@ func ParseAndValidate(eventType string, raw []byte) (PaymentPayload, error) {
 	if p.Currency != iso20022.CurrencyEUR {
 		return PaymentPayload{}, fmt.Errorf("%w: currency must be EUR (got %q)", ErrInvalidEvent, p.Currency)
 	}
-	switch eventType {
-	case EventFundsReserved:
-		if err := iso20022.ValidateIBAN(p.CreditorIBAN); err != nil {
-			return PaymentPayload{}, fmt.Errorf("%w: creditor_iban: %w", ErrInvalidEvent, err)
-		}
-		if err := iso20022.ValidateBIC(p.CreditorBIC); err != nil {
-			return PaymentPayload{}, fmt.Errorf("%w: creditor_bic: %w", ErrInvalidEvent, err)
-		}
-	case EventPaymentSettled:
-		if p.SettlementAccountID == nil || *p.SettlementAccountID == uuid.Nil {
-			return PaymentPayload{}, fmt.Errorf("%w: settlement_account_id is required for PaymentSettled", ErrInvalidEvent)
-		}
-		if err := iso20022.ValidateIBAN(p.CreditorIBAN); err != nil {
+	if utf8.RuneCountInString(p.Reason) > 140 {
+		return PaymentPayload{}, fmt.Errorf("%w: reason exceeds 140 chars", ErrInvalidEvent)
+	}
+	if p.CreditorIBAN != "" {
+		if err := validateCanonicalIBAN(p.CreditorIBAN); err != nil {
 			return PaymentPayload{}, fmt.Errorf("%w: creditor_iban: %w", ErrInvalidEvent, err)
 		}
 	}
+	if p.CreditorBIC != "" {
+		if err := validateCanonicalBIC(p.CreditorBIC); err != nil {
+			return PaymentPayload{}, fmt.Errorf("%w: creditor_bic: %w", ErrInvalidEvent, err)
+		}
+	}
+	switch eventType {
+	case EventFundsReserved:
+		if p.CreditorIBAN == "" || p.CreditorBIC == "" {
+			return PaymentPayload{}, fmt.Errorf("%w: creditor_iban and creditor_bic are required for FundsReserved", ErrInvalidEvent)
+		}
+	case EventPaymentSettled:
+		if p.SettlementAccountID == nil || *p.SettlementAccountID == uuid.Nil || p.CreditorIBAN == "" {
+			return PaymentPayload{}, fmt.Errorf("%w: settlement_account_id and creditor_iban are required for PaymentSettled", ErrInvalidEvent)
+		}
+	}
 	return p, nil
+}
+
+func validateCanonicalIBAN(raw string) error {
+	if raw != iso20022.NormalizeIBAN(raw) {
+		return errors.New("must be canonical uppercase without spaces")
+	}
+	return iso20022.ValidateIBAN(raw)
+}
+
+func validateCanonicalBIC(raw string) error {
+	if raw != strings.ToUpper(strings.TrimSpace(raw)) {
+		return errors.New("must be canonical uppercase without spaces")
+	}
+	return iso20022.ValidateBIC(raw)
 }
 
 // ToKafkaRecord converts a committed PostgreSQL outbox row into a Kafka/Redpanda
@@ -135,29 +162,32 @@ func ToKafkaRecord(ev ledger.OutboxEvent) (*kgo.Record, error) {
 }
 
 // FromKafkaRecord parses and validates a payments.events.v1 Kafka/Redpanda record
-// produced by either Debezium Outbox Event Router or OutboxRelay.
+// produced by either Debezium Outbox Event Router (schemaless JSON headers) or
+// OutboxRelay (raw string headers).
 func FromKafkaRecord(rec *kgo.Record) (PaymentEnvelope, error) {
 	if rec == nil {
 		return PaymentEnvelope{}, fmt.Errorf("%w: nil kafka record", ErrInvalidEvent)
 	}
 	hdrs := make(map[string]string, len(rec.Headers))
 	for _, h := range rec.Headers {
-		hdrs[h.Key] = string(h.Value)
+		hdrs[h.Key] = decodeHeaderValue(h.Value)
 	}
-	evID, err := uuid.Parse(strings.TrimSpace(hdrs[HeaderEventID]))
+	evID, err := uuid.Parse(hdrs[HeaderEventID])
 	if err != nil {
 		return PaymentEnvelope{}, fmt.Errorf("%w: missing or invalid %q header: %w", ErrInvalidEvent, HeaderEventID, err)
 	}
-	evType := strings.TrimSpace(hdrs[HeaderEventType])
+	evType := hdrs[HeaderEventType]
 	payload, err := ParseAndValidate(evType, rec.Value)
 	if err != nil {
 		return PaymentEnvelope{}, err
 	}
-	aggID := strings.TrimSpace(string(rec.Key))
+	aggID := decodeHeaderValue(rec.Key)
 	if aggID == "" {
 		aggID = payload.PaymentID.String()
+	} else if aggID != payload.PaymentID.String() {
+		return PaymentEnvelope{}, fmt.Errorf("%w: record key %q does not match payment_id %s", ErrInvalidEvent, aggID, payload.PaymentID)
 	}
-	aggType := strings.TrimSpace(hdrs[HeaderAggregateType])
+	aggType := hdrs[HeaderAggregateType]
 	if aggType == "" {
 		aggType = "payment"
 	}
@@ -166,7 +196,24 @@ func FromKafkaRecord(rec *kgo.Record) (PaymentEnvelope, error) {
 		EventType:     evType,
 		AggregateType: aggType,
 		AggregateID:   aggID,
-		TraceParent:   strings.TrimSpace(hdrs[HeaderTraceParent]),
+		TraceParent:   hdrs[HeaderTraceParent],
 		Payload:       payload,
 	}, nil
+}
+
+// decodeHeaderValue accepts both raw strings (OutboxRelay / SimpleStringConverter)
+// and schemaless JSON string/null values emitted by Debezium's JsonConverter
+// (`"<val>"` or `null`).
+func decodeHeaderValue(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var unquoted string
+		if err := json.Unmarshal([]byte(s), &unquoted); err == nil {
+			return strings.TrimSpace(unquoted)
+		}
+	}
+	return s
 }

@@ -50,29 +50,31 @@ func CleanupShared() {
 	shared = nil
 	sharedMu.Unlock()
 	if c != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = c.container.Terminate(ctx)
+		terminate(c.container)
 	}
+}
+
+func terminate(ctr testcontainers.Container) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = ctr.Terminate(ctx)
 }
 
 func start() (*Cluster, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Pre-bind an ephemeral host port so Redpanda advertises the exact external address.
+	// Wait on a second sentinel file (/tmp/rp-ready) written AFTER /tmp/rp-start.sh
+	// finishes copying so the container never executes a partial script.
 	req := testcontainers.ContainerRequest{
 		Image:        image,
-		ExposedPorts: []string{"9092/tcp", "9644/tcp"},
+		ExposedPorts: []string{"9092/tcp"},
 		Entrypoint:   []string{"/bin/sh", "-c"},
 		Cmd: []string{
-			"while [ ! -f /tmp/rp-start.sh ]; do sleep 0.1; done; exec /bin/sh /tmp/rp-start.sh",
+			"while [ ! -f /tmp/rp-ready ]; do sleep 0.1; done; exec /bin/sh /tmp/rp-start.sh",
 		},
-		WaitingFor: wait.ForLog("Successfully started Redpanda").WithStartupTimeout(90 * time.Second),
 	}
 
-	// Start container first without waiting for Redpanda log, copy start script with mapped port.
-	req.WaitingFor = nil
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
 		Started:          true,
@@ -83,12 +85,12 @@ func start() (*Cluster, error) {
 
 	host, err := ctr.Host(ctx)
 	if err != nil {
-		_ = ctr.Terminate(ctx)
+		terminate(ctr)
 		return nil, fmt.Errorf("redpandatest: host: %w", err)
 	}
 	mappedPort, err := ctr.MappedPort(ctx, "9092/tcp")
 	if err != nil {
-		_ = ctr.Terminate(ctx)
+		terminate(ctr)
 		return nil, fmt.Errorf("redpandatest: mapped port: %w", err)
 	}
 
@@ -100,12 +102,20 @@ func start() (*Cluster, error) {
 		brokerAddr,
 	)
 	if err := ctr.CopyToContainer(ctx, []byte(script), "/tmp/rp-start.sh", 0o755); err != nil {
-		_ = ctr.Terminate(ctx)
+		terminate(ctr)
 		return nil, fmt.Errorf("redpandatest: copy start script: %w", err)
 	}
+	if err := ctr.CopyToContainer(ctx, []byte("ok"), "/tmp/rp-ready", 0o644); err != nil {
+		terminate(ctr)
+		return nil, fmt.Errorf("redpandatest: copy ready sentinel: %w", err)
+	}
 
-	if err := wait.ForLog("Successfully started Redpanda").WithStartupTimeout(90*time.Second).WaitUntilReady(ctx, ctr); err != nil {
-		_ = ctr.Terminate(ctx)
+	ready := wait.ForAll(
+		wait.ForLog("Successfully started Redpanda"),
+		wait.ForListeningPort("9092/tcp"),
+	).WithDeadline(90 * time.Second)
+	if err := ready.WaitUntilReady(ctx, ctr); err != nil {
+		terminate(ctr)
 		return nil, fmt.Errorf("redpandatest: wait ready: %w", err)
 	}
 

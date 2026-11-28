@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
@@ -49,6 +50,10 @@ func (r *OutboxRelay) EnsureTopic(ctx context.Context, topic string, partitions 
 	if r == nil || r.client == nil {
 		return errors.New("events: relay client not initialised")
 	}
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return errors.New("events: topic name is required")
+	}
 	if partitions <= 0 {
 		partitions = 3
 	}
@@ -57,17 +62,15 @@ func (r *OutboxRelay) EnsureTopic(ctx context.Context, topic string, partitions 
 	if err != nil {
 		return fmt.Errorf("events: create topic %s: %w", topic, err)
 	}
-	if detail, ok := resp[topic]; ok && detail.Err != nil {
-		// Ignore TOPIC_ALREADY_EXISTS cleanly so EnsureTopic is idempotent.
-		if !strings.Contains(strings.ToUpper(detail.Err.Error()), "TOPIC_ALREADY_EXISTS") {
-			return fmt.Errorf("events: create topic %s: %w", topic, detail.Err)
-		}
+	if detail, ok := resp[topic]; ok && detail.Err != nil && !errors.Is(detail.Err, kerr.TopicAlreadyExists) {
+		return fmt.Errorf("events: create topic %s: %w", topic, detail.Err)
 	}
 	return nil
 }
 
 // PublishOutbox validates and synchronously produces every outbox event to
-// payments.events.v1, returning an error on the first failed record.
+// payments.events.v1, returning the count of records successfully produced
+// alongside the first error encountered (if any).
 func (r *OutboxRelay) PublishOutbox(ctx context.Context, rows []ledger.OutboxEvent) (int, error) {
 	if r == nil || r.client == nil {
 		return 0, errors.New("events: relay client not initialised")
@@ -84,10 +87,19 @@ func (r *OutboxRelay) PublishOutbox(ctx context.Context, rows []ledger.OutboxEve
 		return 0, nil
 	}
 	results := r.client.ProduceSync(ctx, records...)
-	if err := results.FirstErr(); err != nil {
-		return 0, fmt.Errorf("events: produce outbox batch: %w", err)
+	succeeded := 0
+	var firstErr error
+	for _, res := range results {
+		if res.Err == nil {
+			succeeded++
+		} else if firstErr == nil {
+			firstErr = res.Err
+		}
 	}
-	return len(records), nil
+	if firstErr != nil {
+		return succeeded, fmt.Errorf("events: produce outbox batch: %w", firstErr)
+	}
+	return succeeded, nil
 }
 
 func cleanBrokers(brokers []string) []string {
