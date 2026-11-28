@@ -233,6 +233,27 @@ services:
       temporal-namespace: { condition: service_completed_successfully }
       bank-simulator: { condition: service_healthy }
 
+  debezium:
+    <<: *restart
+    profiles: [apps]
+    image: quay.io/debezium/server:3.1.1.Final
+    environment:
+      LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:-ledger-local}
+    ports: ["${BIND_ADDR:-127.0.0.1}:${DEBEZIUM_PORT:-28084}:8080"]
+    volumes:
+      - ./debezium/application.properties:/debezium/conf/application.properties:ro
+      - debeziumdata:/debezium/data
+    depends_on:
+      postgres: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+      payments-api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/q/health/ready | grep -q '\"UP\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
   sanctions-screener:
     profiles: [jobs]
     build:
@@ -296,4 +317,5 @@ volumes:
   pgdata:
   redisdata:
   redpandadata:
+  debeziumdata:
   lgtmdata:
