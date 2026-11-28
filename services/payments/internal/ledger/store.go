@@ -489,6 +489,12 @@ func (s *Store) VerifyInvariants(ctx context.Context) (InvariantReport, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	return VerifyInvariantsTx(ctx, tx)
+}
+
+// VerifyInvariantsTx runs the ledger invariant audit inside an existing
+// transaction (e.g. a caller-owned REPEATABLE READ snapshot).
+func VerifyInvariantsTx(ctx context.Context, tx pgx.Tx) (InvariantReport, error) {
 	var r InvariantReport
 	if err := tx.QueryRow(ctx, `
 		SELECT
