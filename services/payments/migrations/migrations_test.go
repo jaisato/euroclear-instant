@@ -34,13 +34,13 @@ func TestUpAndDownAreIdempotent(t *testing.T) {
 		   AND table_name IN (
 		       'accounts','account_heads','journals','postings',
 		       'holds','outbox','idempotency_keys','payments',
-		       'sanctions_runs','sanctions_audit'
+		       'sanctions_runs','sanctions_audit','fraud_alerts'
 		   )
 	`).Scan(&count); err != nil {
 		t.Fatalf("query tables: %v", err)
 	}
-	if count != 10 {
-		t.Fatalf("expected 10 tables, got %d", count)
+	if count != 11 {
+		t.Fatalf("expected 11 tables, got %d", count)
 	}
 
 	if err := migrations.DownTo(ctx, pool, 0); err != nil {

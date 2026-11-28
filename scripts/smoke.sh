@@ -44,6 +44,7 @@ http_ok "bank-simulator /livez" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/
 http_ok "bank-simulator /admin/faults" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/admin/faults" '"mode":'
 http_ok "payments-worker /readyz" "http://localhost:${PAYMENTS_WORKER_PORT:-28083}/readyz" '"postgres":"ok","temporal":"ok"'
 http_ok "debezium /q/health/live" "http://localhost:${DEBEZIUM_PORT:-28084}/q/health/live" '"debezium"'
+http_ok "fraud-detector /readyz" "http://localhost:${FRAUD_DETECTOR_PORT:-28085}/readyz" '"postgres":"ok","redis":"ok"'
 if vop_body="$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
   -d '{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez"}' \
   "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/vop")" && [[ "${vop_body}" == *'"outcome":"MTCH"'* ]]; then

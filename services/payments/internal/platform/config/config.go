@@ -34,6 +34,7 @@ type Config struct {
 	VOPServiceURL     string
 	VOPTimeout        time.Duration
 	BankSimulatorURL  string
+	KafkaBrokers      []string
 	TemporalAddress   string
 	TemporalNamespace string
 	TemporalTaskQueue string
@@ -61,6 +62,7 @@ func Load(service string, getenv Getenv) (Config, error) {
 		VOPServiceURL:     strings.TrimSpace(getenv("VOP_SERVICE_URL")),
 		VOPTimeout:        DefaultVOPTimeout,
 		BankSimulatorURL:  strings.TrimSpace(getenv("BANK_SIMULATOR_URL")),
+		KafkaBrokers:      splitCSV(getenv("KAFKA_BROKERS")),
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: valueOr(getenv("TEMPORAL_NAMESPACE"), DefaultTemporalNamespace),
 		TemporalTaskQueue: valueOr(getenv("TEMPORAL_TASK_QUEUE"), DefaultTemporalTaskQueue),
@@ -119,4 +121,21 @@ func valueOr(value, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
