@@ -9,7 +9,8 @@ psql -v ON_ERROR_STOP=1 \
   -v ledger_pw="$LEDGER_DB_PASSWORD" \
   -v temporal_pw="$TEMPORAL_DB_PASSWORD" <<-'SQL'
 	-- Payments ledger (double-entry postings + transactional outbox).
-	CREATE ROLE ledger LOGIN PASSWORD :'ledger_pw';
+	-- REPLICATION enables Debezium pgoutput logical decoding on public.outbox.
+	CREATE ROLE ledger LOGIN REPLICATION PASSWORD :'ledger_pw';
 	CREATE DATABASE ledger OWNER ledger;
 
 	-- Temporal persistence and visibility stores.

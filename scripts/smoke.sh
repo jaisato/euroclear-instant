@@ -43,6 +43,7 @@ http_ok "vop-service /v1/info"  "http://localhost:${VOP_PORT:-28081}/v1/info" '"
 http_ok "bank-simulator /livez" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/livez" '"status":"ok"'
 http_ok "bank-simulator /admin/faults" "http://localhost:${BANK_SIMULATOR_PORT:-28082}/admin/faults" '"mode":'
 http_ok "payments-worker /readyz" "http://localhost:${PAYMENTS_WORKER_PORT:-28083}/readyz" '"postgres":"ok","temporal":"ok"'
+http_ok "debezium /q/health/live" "http://localhost:${DEBEZIUM_PORT:-28084}/q/health/live" '"debezium"'
 if vop_body="$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
   -d '{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez"}' \
   "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/vop")" && [[ "${vop_body}" == *'"outcome":"MTCH"'* ]]; then
@@ -70,6 +71,13 @@ if [[ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -tAc 'show wal_level'
   pass "postgres wal_level=logical"
 else
   fail "postgres wal_level is not logical"
+fi
+dbz_slot="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d ledger -tAc \
+  "select count(*) from pg_replication_slots where slot_name = 'dbz_outbox_slot' and active" || true)"
+if [[ "${dbz_slot}" == "1" ]]; then
+  pass "debezium logical replication slot (dbz_outbox_slot)"
+else
+  fail "debezium replication slot missing (got '${dbz_slot}')"
 fi
 if "${COMPOSE[@]}" --profile infra --profile apps --profile jobs run --rm --no-deps sanctions-screener >/dev/null; then
   sanc_runs="$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d ledger -tAc \
