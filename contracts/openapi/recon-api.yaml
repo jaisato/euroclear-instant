@@ -19,6 +19,8 @@ paths:
       responses:
         "200":
           description: Service is ready
+        "503":
+          description: PostgreSQL dependency unavailable
   /v1/info:
     get:
       summary: Service build metadata
@@ -37,6 +39,10 @@ paths:
                 $ref: "#/components/schemas/Report"
         "500":
           description: Failed to compute reconciliation report
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /v1/reconciliation/run:
     post:
       summary: Execute an immediate ledger-vs-camt.053 reconciliation run
@@ -47,18 +53,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Report"
+        "500":
+          description: Internal ledger snapshot or persistence error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "502":
-          description: Failed to fetch upstream camt.053 statement or persist run
+          description: Failed to fetch upstream camt.053 statement
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   schemas:
+    Problem:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
     LiquidityPosition:
       type: object
       properties:
-        customer_available_minor: { type: integer }
-        customer_held_minor: { type: integer }
-        settlement_net_minor: { type: integer }
+        customer_available_minor: { type: integer, format: int64 }
+        customer_held_minor: { type: integer, format: int64 }
+        settlement_net_minor: { type: integer, format: int64 }
         active_holds_count: { type: integer }
-        active_holds_minor: { type: integer }
+        active_holds_minor: { type: integer, format: int64 }
         uncertain_payments_count: { type: integer }
         invariants_ok: { type: boolean }
         checked_at: { type: string, format: date-time }
@@ -70,14 +93,15 @@ components:
         completed_at: { type: string, format: date-time }
         status: { type: string, enum: [clean, breaks_found, failed] }
         ledger_settled_count: { type: integer }
-        ledger_settled_minor: { type: integer }
+        ledger_settled_minor: { type: integer, format: int64 }
         bank_settled_count: { type: integer }
-        bank_settled_minor: { type: integer }
+        bank_settled_minor: { type: integer, format: int64 }
         break_count: { type: integer }
         invariants_ok: { type: boolean }
-        liquidity_available_minor: { type: integer }
-        liquidity_held_minor: { type: integer }
+        liquidity_available_minor: { type: integer, format: int64 }
+        liquidity_held_minor: { type: integer, format: int64 }
         active_holds_count: { type: integer }
+        error_message: { type: string }
     Break:
       type: object
       properties:
@@ -87,9 +111,15 @@ components:
         end_to_end_id: { type: string }
         break_type:
           type: string
-          enum: [missing_in_bank, missing_in_ledger, amount_mismatch, status_mismatch]
-        ledger_amount_minor: { type: integer }
-        bank_amount_minor: { type: integer }
+          enum:
+            - missing_in_bank
+            - missing_in_ledger
+            - amount_mismatch
+            - status_mismatch
+            - duplicate_in_bank
+            - malformed_entry
+        ledger_amount_minor: { type: integer, format: int64 }
+        bank_amount_minor: { type: integer, format: int64 }
         ledger_status: { type: string }
         details: { type: object }
         created_at: { type: string, format: date-time }

@@ -1,7 +1,9 @@
 package recon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -39,7 +41,7 @@ func NewHandler(engine *Engine, env string, logger *slog.Logger, checkers ...hea
 	r.Get("/v1/reconciliation/report", func(w http.ResponseWriter, req *http.Request) {
 		rep, err := engine.LatestReport(req.Context())
 		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, err.Error())
+			handleError(w, req, logger, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, rep)
@@ -48,13 +50,26 @@ func NewHandler(engine *Engine, env string, logger *slog.Logger, checkers ...hea
 	r.Post("/v1/reconciliation/run", func(w http.ResponseWriter, req *http.Request) {
 		rep, err := engine.RunOnce(req.Context())
 		if err != nil {
-			writeProblem(w, http.StatusBadGateway, err.Error())
+			handleError(w, req, logger, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, rep)
 	})
 
 	return r
+}
+
+func handleError(w http.ResponseWriter, req *http.Request, logger *slog.Logger, err error) {
+	if errors.Is(err, context.Canceled) {
+		logger.DebugContext(req.Context(), "reconciliation request cancelled", "path", req.URL.Path)
+		return
+	}
+	logger.ErrorContext(req.Context(), "reconciliation request failed", "path", req.URL.Path, "error", err)
+	if errors.Is(err, ErrStatementFetch) {
+		writeProblem(w, http.StatusBadGateway, "upstream camt.053 statement unavailable")
+		return
+	}
+	writeProblem(w, http.StatusInternalServerError, "reconciliation operation failed")
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

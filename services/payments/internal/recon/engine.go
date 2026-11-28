@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/banksim"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 )
+
+const maxRunErrLen = 256
 
 // StatementFetcher retrieves the receiving PSP's camt.053 settlement statement.
 type StatementFetcher interface {
@@ -48,15 +52,15 @@ type ledgerPayment struct {
 }
 
 // LiquidityPosition computes the live 24/7 liquidity summary and verifies
-// accounting invariants against PostgreSQL.
+// accounting invariants within a single REPEATABLE READ snapshot.
 func (e *Engine) LiquidityPosition(ctx context.Context) (LiquidityPosition, error) {
 	pos, _, err := e.snapshotState(ctx, false)
 	return pos, err
 }
 
 // RunOnce fetches the receiving PSP's camt.053 statement, snapshots PostgreSQL
-// payments and 24/7 liquidity, detects all reconciliation breaks, and persists
-// the run and breaks atomically.
+// payments, 24/7 liquidity, and ledger invariants in one MVCC snapshot, detects
+// all reconciliation breaks, and persists the run and breaks atomically.
 func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 	if e == nil || e.pool == nil || e.ledger == nil {
 		return Report{}, errors.New("recon: engine database dependencies not configured")
@@ -68,7 +72,8 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 	startedAt := e.now()
 	stmt, err := e.fetcher.FetchStatement(ctx)
 	if err != nil {
-		return Report{}, fmt.Errorf("recon: fetch camt.053 statement: %w", err)
+		e.recordFailedRun(ctx, startedAt, err)
+		return Report{}, fmt.Errorf("%w: %w", ErrStatementFetch, err)
 	}
 
 	pos, ledgerRows, err := e.snapshotState(ctx, true)
@@ -78,6 +83,9 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 
 	runID := uuid.New()
 	completedAt := e.now()
+	if completedAt.Before(startedAt) {
+		completedAt = startedAt
+	}
 	run, breaks := reconcile(runID, startedAt, completedAt, ledgerRows, stmt, pos)
 
 	if err := e.persistRun(ctx, run, breaks); err != nil {
@@ -124,6 +132,34 @@ func (e *Engine) LatestReport(ctx context.Context) (Report, error) {
 	return rep, nil
 }
 
+func (e *Engine) recordFailedRun(ctx context.Context, startedAt time.Time, cause error) {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	completedAt := e.now()
+	if completedAt.Before(startedAt) {
+		completedAt = startedAt
+	}
+	msg := strings.TrimSpace(cause.Error())
+	if len(msg) > maxRunErrLen {
+		msg = msg[:maxRunErrLen] + "..."
+	}
+	pos, _, posErr := e.snapshotState(saveCtx, false)
+	run := Run{
+		ID:                      uuid.New(),
+		StartedAt:               startedAt,
+		CompletedAt:             completedAt,
+		Status:                  StatusFailed,
+		InvariantsOK:            posErr == nil && pos.InvariantsOK,
+		LiquidityAvailableMinor: pos.CustomerAvailableMinor,
+		LiquidityHeldMinor:      pos.CustomerHeldMinor,
+		ActiveHoldsCount:        pos.ActiveHoldsCount,
+		ErrorMessage:            msg,
+	}
+	_ = e.persistRun(saveCtx, run, nil)
+}
+
+// snapshotState evaluates liquidity, optional payments, and ledger invariants
+// inside a single REPEATABLE READ READ ONLY transaction (one MVCC snapshot).
 func (e *Engine) snapshotState(ctx context.Context, loadPayments bool) (LiquidityPosition, []ledgerPayment, error) {
 	if e == nil || e.pool == nil || e.ledger == nil {
 		return LiquidityPosition{}, nil, errors.New("recon: engine database dependencies not configured")
@@ -148,9 +184,7 @@ func (e *Engine) snapshotState(ctx context.Context, loadPayments bool) (Liquidit
 			return LiquidityPosition{}, nil, err
 		}
 	}
-	_ = tx.Rollback(ctx)
-
-	inv, err := e.ledger.VerifyInvariants(ctx)
+	inv, err := ledger.VerifyInvariantsTx(ctx, tx)
 	if err != nil {
 		return LiquidityPosition{}, nil, fmt.Errorf("recon: verify invariants: %w", err)
 	}
@@ -181,15 +215,45 @@ func reconcile(
 	breaks := make([]Break, 0)
 
 	for _, entry := range stmt.Entries {
+		bankAmt := entry.AmountMinor
+		u, parseErr := uuid.Parse(entry.UETR)
+		badCurrency := entry.Currency != "" && entry.Currency != iso20022.CurrencyEUR
+		if parseErr != nil || u == uuid.Nil || entry.AmountMinor <= 0 || badCurrency {
+			breaks = append(breaks, Break{
+				ID:              uuid.New(),
+				RunID:           runID,
+				UETR:            u,
+				EndToEndID:      entry.EndToEndID,
+				BreakType:       BreakMalformedEntry,
+				BankAmountMinor: &bankAmt,
+				Details: map[string]any{
+					"raw_uetr": entry.UETR,
+					"currency": entry.Currency,
+				},
+				CreatedAt: completedAt,
+			})
+			continue
+		}
+
 		bankSettledMinor += entry.AmountMinor
-		u, err := uuid.Parse(entry.UETR)
-		if err != nil {
+		if prev, dup := bankByUETR[u]; dup {
+			breaks = append(breaks, Break{
+				ID:              uuid.New(),
+				RunID:           runID,
+				UETR:            u,
+				EndToEndID:      entry.EndToEndID,
+				BreakType:       BreakDuplicateInBank,
+				BankAmountMinor: &bankAmt,
+				Details: map[string]any{
+					"first_amount_minor": prev.AmountMinor,
+				},
+				CreatedAt: completedAt,
+			})
 			continue
 		}
 		bankByUETR[u] = entry
 
 		lp, exists := byUETR[u]
-		bankAmt := entry.AmountMinor
 		if !exists {
 			breaks = append(breaks, Break{
 				ID:              uuid.New(),
@@ -267,11 +331,14 @@ func reconcile(
 		if breaks[i].UETR != breaks[j].UETR {
 			return breaks[i].UETR.String() < breaks[j].UETR.String()
 		}
-		return breaks[i].BreakType < breaks[j].BreakType
+		if breaks[i].BreakType != breaks[j].BreakType {
+			return breaks[i].BreakType < breaks[j].BreakType
+		}
+		return breaks[i].ID.String() < breaks[j].ID.String()
 	})
 
 	status := StatusClean
-	if len(breaks) > 0 || !pos.InvariantsOK {
+	if len(breaks) > 0 || !pos.InvariantsOK || ledgerSettledCount != len(stmt.Entries) || ledgerSettledMinor != bankSettledMinor {
 		status = StatusBreaksFound
 	}
 
@@ -296,16 +363,22 @@ func reconcile(
 func queryLiquidityTx(ctx context.Context, tx pgx.Tx, now time.Time) (LiquidityPosition, error) {
 	pos := LiquidityPosition{CheckedAt: now}
 	if err := tx.QueryRow(ctx, `
-		SELECT
-			(SELECT COALESCE(SUM(CASE WHEN a.kind = 'customer' THEN h.available_minor ELSE 0 END), 0)
-			   FROM accounts a JOIN account_heads h ON h.account_id = a.id),
-			(SELECT COALESCE(SUM(CASE WHEN a.kind = 'customer' THEN h.held_minor ELSE 0 END), 0)
-			   FROM accounts a JOIN account_heads h ON h.account_id = a.id),
-			(SELECT COALESCE(SUM(CASE WHEN a.kind = 'settlement' THEN h.available_minor + h.held_minor ELSE 0 END), 0)
-			   FROM accounts a JOIN account_heads h ON h.account_id = a.id),
-			(SELECT COUNT(*) FROM holds WHERE status = 'active'),
-			(SELECT COALESCE(SUM(amount_minor), 0) FROM holds WHERE status = 'active'),
-			(SELECT COUNT(*) FROM payments WHERE status = 'uncertain')
+		WITH acct AS (
+			SELECT COALESCE(SUM(h.available_minor) FILTER (WHERE a.kind = 'customer'), 0) AS cust_avail,
+			       COALESCE(SUM(h.held_minor) FILTER (WHERE a.kind = 'customer'), 0) AS cust_held,
+			       COALESCE(SUM(h.available_minor + h.held_minor) FILTER (WHERE a.kind = 'settlement'), 0) AS sett_net
+			  FROM accounts a
+			  JOIN account_heads h ON h.account_id = a.id
+		),
+		active_h AS (
+			SELECT COUNT(*) AS cnt, COALESCE(SUM(amount_minor), 0) AS total
+			  FROM holds
+			 WHERE status = 'active'
+		)
+		SELECT acct.cust_avail, acct.cust_held, acct.sett_net,
+		       active_h.cnt, active_h.total,
+		       (SELECT COUNT(*) FROM payments WHERE status = 'uncertain')
+		  FROM acct, active_h
 	`).Scan(
 		&pos.CustomerAvailableMinor,
 		&pos.CustomerHeldMinor,
@@ -367,9 +440,13 @@ func (e *Engine) persistRun(ctx context.Context, run Run, breaks []Break) error 
 	if len(breaks) > 0 {
 		var batch pgx.Batch
 		for _, b := range breaks {
-			rawDetails, _ := json.Marshal(b.Details)
-			if len(rawDetails) == 0 || string(rawDetails) == "null" {
-				rawDetails = []byte("{}")
+			details := b.Details
+			if details == nil {
+				details = map[string]any{}
+			}
+			rawDetails, err := json.Marshal(details)
+			if err != nil {
+				return fmt.Errorf("recon: marshal break details: %w", err)
 			}
 			batch.Queue(`
 				INSERT INTO reconciliation_breaks (
@@ -434,7 +511,7 @@ func (e *Engine) listBreaksForRun(ctx context.Context, runID uuid.UUID) ([]Break
 		       ledger_amount_minor, bank_amount_minor, ledger_status, details, created_at
 		  FROM reconciliation_breaks
 		 WHERE run_id = $1
-		 ORDER BY uetr, break_type
+		 ORDER BY uetr, break_type, id
 	`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("recon: list breaks: %w", err)
@@ -451,8 +528,11 @@ func (e *Engine) listBreaksForRun(ctx context.Context, runID uuid.UUID) ([]Break
 		); err != nil {
 			return nil, fmt.Errorf("recon: scan break: %w", err)
 		}
+		b.Details = map[string]any{}
 		if len(rawDetails) > 0 {
-			_ = json.Unmarshal(rawDetails, &b.Details)
+			if err := json.Unmarshal(rawDetails, &b.Details); err != nil {
+				return nil, fmt.Errorf("recon: decode break details: %w", err)
+			}
 		}
 		out = append(out, b)
 	}

@@ -3,10 +3,15 @@
 package recon
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrStatementFetch marks upstream camt.053 retrieval failures so HTTP
+// handlers can distinguish 502 Bad Gateway from 500 Internal Server Error.
+var ErrStatementFetch = errors.New("recon: statement fetch failed")
 
 // Reconciliation run statuses.
 const (
@@ -21,6 +26,8 @@ const (
 	BreakMissingInLedger = "missing_in_ledger"
 	BreakAmountMismatch  = "amount_mismatch"
 	BreakStatusMismatch  = "status_mismatch"
+	BreakDuplicateInBank = "duplicate_in_bank"
+	BreakMalformedEntry  = "malformed_entry"
 )
 
 // LiquidityPosition captures a real-time 24/7 snapshot of customer liquidity,

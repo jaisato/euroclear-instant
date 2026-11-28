@@ -46,11 +46,13 @@ http_ok "payments-worker /readyz" "http://localhost:${PAYMENTS_WORKER_PORT:-2808
 http_ok "debezium /q/health/live" "http://localhost:${DEBEZIUM_PORT:-28084}/q/health/live" '"debezium"'
 http_ok "fraud-detector /readyz" "http://localhost:${FRAUD_DETECTOR_PORT:-28085}/readyz" '"kafka":"ok","postgres":"ok","redis":"ok"'
 http_ok "reconciliation /readyz" "http://localhost:${RECON_PORT:-28086}/readyz" '"postgres":"ok"'
-if recon_body="$(curl -fsS --max-time 5 -X POST "http://localhost:${RECON_PORT:-28086}/v1/reconciliation/run")" && [[ "${recon_body}" == *'"status":"clean"'* ]]; then
-  pass "reconciliation POST /v1/reconciliation/run -> clean"
+if recon_body="$(curl -fsS --max-time 5 -X POST "http://localhost:${RECON_PORT:-28086}/v1/reconciliation/run")" \
+  && [[ "${recon_body}" == *'"breaks":[]'* && "${recon_body}" == *'"invariants_ok":true'* ]]; then
+  pass "reconciliation POST /v1/reconciliation/run -> 0 breaks, invariants ok"
 else
-  fail "reconciliation run failed (${recon_body:-unreachable})"
+  fail "reconciliation run failed (${recon_body:0:200})"
 fi
+http_ok "reconciliation GET /v1/reconciliation/report" "http://localhost:${RECON_PORT:-28086}/v1/reconciliation/report" '"invariants_ok":true'
 if vop_body="$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
   -d '{"iban":"ES7921000813610123456789","party_name":"Maria Garcia Lopez"}' \
   "http://localhost:${PAYMENTS_API_PORT:-28080}/v1/vop")" && [[ "${vop_body}" == *'"outcome":"MTCH"'* ]]; then
