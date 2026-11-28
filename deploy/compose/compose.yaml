@@ -2,7 +2,7 @@
 #
 # Profiles:
 #   infra  PostgreSQL (logical WAL), Redis, Redpanda (+ Console), Temporal (+ UI)
-#   apps   payments-api, payments-worker, bank-simulator (Go), vop-service (Rust), console (Next.js)
+#   apps   payments-api, payments-worker, bank-simulator, fraud-detector (Go), debezium, vop-service (Rust), console (Next.js)
 #   jobs   one-shot batch jobs (sanctions-screener)
 #   obs    grafana/otel-lgtm: OTel Collector + Prometheus + Tempo + Loki + Grafana
 #   chaos  Toxiproxy for network fault injection
@@ -253,6 +253,26 @@ services:
       timeout: 5s
       retries: 30
       start_period: 15s
+
+  fraud-detector:
+    <<: *restart
+    profiles: [apps]
+    build:
+      context: ../../services/payments
+      args: { CMD: fraud }
+    image: euroclear-instant/fraud-detector:local
+    environment:
+      APP_ENV: local
+      HTTP_ADDR: :8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://ledger:${LEDGER_DB_PASSWORD:-ledger-local}@postgres:5432/ledger?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BROKERS: redpanda:9092
+    ports: ["${BIND_ADDR:-127.0.0.1}:${FRAUD_DETECTOR_PORT:-28085}:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
 
   sanctions-screener:
     profiles: [jobs]

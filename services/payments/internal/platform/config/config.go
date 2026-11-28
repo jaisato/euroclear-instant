@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,6 +36,7 @@ type Config struct {
 	VOPServiceURL     string
 	VOPTimeout        time.Duration
 	BankSimulatorURL  string
+	KafkaBrokers      []string
 	TemporalAddress   string
 	TemporalNamespace string
 	TemporalTaskQueue string
@@ -44,9 +47,9 @@ type Config struct {
 // Load builds the configuration for the named service.
 //
 // Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, REDIS_URL,
-// VOP_SERVICE_URL, VOP_TIMEOUT, BANK_SIMULATOR_URL, TEMPORAL_ADDRESS,
-// TEMPORAL_NAMESPACE, TEMPORAL_TASK_QUEUE, SHUTDOWN_TIMEOUT (Go durations)
-// and LOG_LEVEL (debug, info, warn, error).
+// VOP_SERVICE_URL, VOP_TIMEOUT, BANK_SIMULATOR_URL, KAFKA_BROKERS,
+// TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, TEMPORAL_TASK_QUEUE,
+// SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug, info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
@@ -61,6 +64,7 @@ func Load(service string, getenv Getenv) (Config, error) {
 		VOPServiceURL:     strings.TrimSpace(getenv("VOP_SERVICE_URL")),
 		VOPTimeout:        DefaultVOPTimeout,
 		BankSimulatorURL:  strings.TrimSpace(getenv("BANK_SIMULATOR_URL")),
+		KafkaBrokers:      splitCSV(getenv("KAFKA_BROKERS")),
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: valueOr(getenv("TEMPORAL_NAMESPACE"), DefaultTemporalNamespace),
 		TemporalTaskQueue: valueOr(getenv("TEMPORAL_TASK_QUEUE"), DefaultTemporalTaskQueue),
@@ -86,6 +90,14 @@ func Load(service string, getenv Getenv) (Config, error) {
 		u, err := url.Parse(cfg.BankSimulatorURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return Config{}, errors.New("config: invalid BANK_SIMULATOR_URL: must be an http(s) URL with host")
+		}
+	}
+
+	for _, b := range cfg.KafkaBrokers {
+		host, portStr, err := net.SplitHostPort(b)
+		port, portErr := strconv.Atoi(portStr)
+		if err != nil || strings.TrimSpace(host) == "" || portErr != nil || port <= 0 || port > 65535 {
+			return Config{}, fmt.Errorf("config: invalid KAFKA_BROKERS entry %q: must be host:port", b)
 		}
 	}
 
@@ -119,4 +131,21 @@ func valueOr(value, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

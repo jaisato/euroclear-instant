@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestLoadDefaults(t *testing.T) {
 		ShutdownTimeout:   config.DefaultShutdownTimeout,
 		LogLevel:          slog.LevelInfo,
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
 }
@@ -43,6 +44,7 @@ func TestLoadOverrides(t *testing.T) {
 		"VOP_SERVICE_URL":     " http://vop-service:8081 ",
 		"VOP_TIMEOUT":         "450ms",
 		"BANK_SIMULATOR_URL":  " http://bank-simulator:8080 ",
+		"KAFKA_BROKERS":       " redpanda:9092, redpanda-2:9092 ",
 		"TEMPORAL_ADDRESS":    " temporal:7233 ",
 		"TEMPORAL_NAMESPACE":  " sctinst ",
 		"TEMPORAL_TASK_QUEUE": " custom-q ",
@@ -53,7 +55,7 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.BankSimulatorURL != "http://bank-simulator:8080" || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.BankSimulatorURL != "http://bank-simulator:8080" || !reflect.DeepEqual(cfg.KafkaBrokers, []string{"redpanda:9092", "redpanda-2:9092"}) || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
 		t.Fatalf("unexpected overrides: %+v", cfg)
 	}
 	if cfg.VOPTimeout != 450*time.Millisecond {
@@ -64,6 +66,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.LogLevel != slog.LevelDebug {
 		t.Fatalf("log level = %v", cfg.LogLevel)
+	}
+	if blank, err := config.Load("svc", env(map[string]string{"KAFKA_BROKERS": " , "})); err != nil || blank.KafkaBrokers != nil {
+		t.Fatalf("blank csv brokers = %+v %v", blank.KafkaBrokers, err)
 	}
 }
 
@@ -79,6 +84,7 @@ func TestLoadErrors(t *testing.T) {
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
 		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid bank sim url":      {service: "svc", vars: map[string]string{"BANK_SIMULATOR_URL": "ftp://bank:8080"}, wantErr: "invalid BANK_SIMULATOR_URL"},
+		"invalid kafka broker":      {service: "svc", vars: map[string]string{"KAFKA_BROKERS": "http://redpanda:9092"}, wantErr: "invalid KAFKA_BROKERS"},
 		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid redis url scheme":  {service: "svc", vars: map[string]string{"REDIS_URL": "http://redis:6379"}, wantErr: "invalid REDIS_URL"},
 		"unknown log level":         {service: "svc", vars: map[string]string{"LOG_LEVEL": "verbose"}, wantErr: "invalid LOG_LEVEL"},
