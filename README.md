@@ -51,7 +51,7 @@ Built in phases, each feature in its own branch and pull request:
 | 0 | Foundations: monorepo, CI, local environment | ✅ Done |
 | 1 | Double-entry ledger and ISO 20022 | ✅ Done |
 | 2 | VoP (Rust) and sanctions pre-screening | ✅ Done |
-| 3 | Temporal, outbox/CDC, fraud and reconciliation | ⏳ |
+| 3 | Temporal, outbox/CDC, fraud and reconciliation | ✅ Done |
 | 4 | Console | ⏳ |
 | 5 | Production platform (Hetzner + k3s + Cloudflare) | ⏳ |
 | 6 | Observability, load and chaos evidence | ⏳ |

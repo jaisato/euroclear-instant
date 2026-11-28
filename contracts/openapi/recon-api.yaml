@@ -1,0 +1,110 @@
+openapi: 3.1.0
+info:
+  title: EuroClear Instant — 24/7 Reconciliation & Liquidity API
+  version: 0.1.0
+  description: >
+    Computes 24/7 SEPA Instant liquidity positions, verifies double-entry ledger
+    invariants, and reconciles settled PostgreSQL ledger payments against
+    receiving-PSP camt.053 statements.
+paths:
+  /livez:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service process is alive
+  /readyz:
+    get:
+      summary: Readiness probe (verifies PostgreSQL connectivity)
+      responses:
+        "200":
+          description: Service is ready
+  /v1/info:
+    get:
+      summary: Service build metadata
+      responses:
+        "200":
+          description: Metadata JSON
+  /v1/reconciliation/report:
+    get:
+      summary: Return latest reconciliation run, breaks, recent history, and live 24/7 liquidity position
+      responses:
+        "200":
+          description: Reconciliation report JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "500":
+          description: Failed to compute reconciliation report
+  /v1/reconciliation/run:
+    post:
+      summary: Execute an immediate ledger-vs-camt.053 reconciliation run
+      responses:
+        "200":
+          description: Newly persisted reconciliation report JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "502":
+          description: Failed to fetch upstream camt.053 statement or persist run
+components:
+  schemas:
+    LiquidityPosition:
+      type: object
+      properties:
+        customer_available_minor: { type: integer }
+        customer_held_minor: { type: integer }
+        settlement_net_minor: { type: integer }
+        active_holds_count: { type: integer }
+        active_holds_minor: { type: integer }
+        uncertain_payments_count: { type: integer }
+        invariants_ok: { type: boolean }
+        checked_at: { type: string, format: date-time }
+    Run:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        status: { type: string, enum: [clean, breaks_found, failed] }
+        ledger_settled_count: { type: integer }
+        ledger_settled_minor: { type: integer }
+        bank_settled_count: { type: integer }
+        bank_settled_minor: { type: integer }
+        break_count: { type: integer }
+        invariants_ok: { type: boolean }
+        liquidity_available_minor: { type: integer }
+        liquidity_held_minor: { type: integer }
+        active_holds_count: { type: integer }
+    Break:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        uetr: { type: string, format: uuid }
+        end_to_end_id: { type: string }
+        break_type:
+          type: string
+          enum: [missing_in_bank, missing_in_ledger, amount_mismatch, status_mismatch]
+        ledger_amount_minor: { type: integer }
+        bank_amount_minor: { type: integer }
+        ledger_status: { type: string }
+        details: { type: object }
+        created_at: { type: string, format: date-time }
+    Report:
+      type: object
+      properties:
+        latest_run:
+          oneOf:
+            - $ref: "#/components/schemas/Run"
+            - type: "null"
+        breaks:
+          type: array
+          items: { $ref: "#/components/schemas/Break" }
+        liquidity:
+          $ref: "#/components/schemas/LiquidityPosition"
+        recent_runs:
+          type: array
+          items: { $ref: "#/components/schemas/Run" }
