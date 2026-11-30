@@ -140,12 +140,19 @@ describe("LedgerAuditPanel", () => {
     expect(screen.getByText("hold:pay-1")).toBeInTheDocument();
     expect(screen.getByText("payment.reserved.v1")).toBeInTheDocument();
 
-    // Empty + drift state
+    // Empty + drift state displays every non-zero invariant counter
     server.use(
       http.get("*/api/audit/ledger", () =>
         HttpResponse.json({
           ...POPULATED_AUDIT,
-          invariants: { ...POPULATED_AUDIT.invariants, ok: false, total_postings_sum: 100 },
+          invariants: {
+            ok: false,
+            total_postings_sum: 100,
+            unbalanced_journals: 1,
+            mismatched_account_heads: 2,
+            negative_accounts: 1,
+            mismatched_active_holds: 1,
+          },
           accounts: [],
           postings: [],
           outbox: [],
@@ -154,6 +161,8 @@ describe("LedgerAuditPanel", () => {
     );
     await user.click(screen.getByRole("button", { name: "Refresh ledger" }));
     expect(await screen.findByText(/Invariant Drift Detected/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/unbalanced journals: 1/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/mismatched account_heads: 2/);
     expect(screen.getByText("No ledger accounts provisioned yet.")).toBeInTheDocument();
 
     // HTTP & network errors
@@ -161,11 +170,11 @@ describe("LedgerAuditPanel", () => {
       http.get("*/api/audit/ledger", () => HttpResponse.json({ detail: "db down" }, { status: 502 })),
     );
     await user.click(screen.getByRole("button", { name: "Refresh ledger" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("db down");
+    expect(await screen.findByText("db down")).toBeInTheDocument();
 
     server.use(http.get("*/api/audit/ledger", () => HttpResponse.error()));
     await user.click(screen.getByRole("button", { name: "Refresh ledger" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not reach payments-api/);
+    expect(await screen.findByText(/Could not reach payments-api/)).toBeInTheDocument();
   });
 });
 
@@ -212,14 +221,45 @@ describe("FraudAndReconPanel", () => {
     expect(screen.getByText("E2E-DRIFT-1")).toBeInTheDocument();
     expect(screen.getByText("E2E-DRIFT-2")).toBeInTheDocument();
 
-    // Refresh with fraud alerts populated
+    // Refresh with fraud alerts populated + failed/pending/drift reconciliation statuses
     server.use(http.get("*/api/fraud/alerts", () => HttpResponse.json({ alerts: SAMPLE_ALERTS })));
     await user.click(screen.getByRole("button", { name: "Refresh alerts" }));
     expect(await screen.findByText("HIGH_VALUE_TRANSFER")).toBeInTheDocument();
     expect(screen.getByText("VELOCITY_COUNT")).toBeInTheDocument();
+
+    server.use(
+      http.get("*/api/reconciliation/report", () =>
+        HttpResponse.json({ ...CLEAN_RECON, latest_run: null }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh alerts" }));
+    expect(await screen.findByText("Pending first run")).toBeInTheDocument();
+
+    server.use(
+      http.get("*/api/reconciliation/report", () =>
+        HttpResponse.json({
+          ...CLEAN_RECON,
+          latest_run: { ...CLEAN_RECON.latest_run!, status: "failed", error_message: "camt.053 502" },
+        }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh alerts" }));
+    expect(await screen.findByText("Last run failed")).toBeInTheDocument();
+    expect(screen.getByText(/camt\.053 502/)).toBeInTheDocument();
+
+    server.use(
+      http.get("*/api/reconciliation/report", () =>
+        HttpResponse.json({
+          ...CLEAN_RECON,
+          liquidity: { ...CLEAN_RECON.liquidity, invariants_ok: false },
+        }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh alerts" }));
+    expect(await screen.findByText("Invariant Drift Detected")).toBeInTheDocument();
   });
 
-  it("handles reconciliation and fraud API HTTP + network failures", async () => {
+  it("handles reconciliation and fraud API HTTP + network failures independently", async () => {
     const user = userEvent.setup();
     server.use(
       http.get("*/api/reconciliation/report", () =>
@@ -234,10 +274,12 @@ describe("FraudAndReconPanel", () => {
     );
 
     render(<FraudAndReconPanel active={true} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("recon unavailable");
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.map((el) => el.textContent).join(" ")).toContain("recon unavailable");
+    expect(alerts.map((el) => el.textContent).join(" ")).toContain("fraud unavailable");
 
     await user.click(screen.getByRole("button", { name: "Run Reconciliation Now" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("camt053 timeout");
+    expect(await screen.findByText("camt053 timeout")).toBeInTheDocument();
 
     server.use(
       http.get("*/api/reconciliation/report", () => HttpResponse.error()),
@@ -245,9 +287,10 @@ describe("FraudAndReconPanel", () => {
       http.post("*/api/reconciliation/run", () => HttpResponse.error()),
     );
     await user.click(screen.getByRole("button", { name: "Refresh alerts" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not reach reconciliation/);
+    expect(await screen.findByText(/Could not reach reconciliation service/)).toBeInTheDocument();
+    expect(await screen.findByText(/Could not reach fraud alerts endpoint/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Run Reconciliation Now" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not reach reconciliation/);
+    expect(await screen.findByText(/Could not reach reconciliation service to run check/)).toBeInTheDocument();
   });
 });

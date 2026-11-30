@@ -1,4 +1,5 @@
 import {
+  extractValidTraceparent,
   fetchBankSimulatorApi,
   mapUpstreamFailure,
   problemResponse,
@@ -22,10 +23,16 @@ const REJECT_CODE_RE = /^[A-Z0-9]{4}$/;
 const BIC_RE = /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/;
 
 function parseRule(record: Record<string, unknown>): FaultRule | string {
-  const modeRaw =
-    typeof record.mode === "string" && record.mode.trim() !== ""
-      ? record.mode.trim().toLowerCase()
-      : "accept";
+  let modeRaw = "accept";
+  if (record.mode !== undefined) {
+    if (typeof record.mode !== "string") {
+      return "mode must be a string";
+    }
+    const trimmed = record.mode.trim().toLowerCase();
+    if (trimmed !== "") {
+      modeRaw = trimmed;
+    }
+  }
   if (!ALLOWED_MODES.has(modeRaw as FaultMode)) {
     return `unknown fault mode "${modeRaw}"`;
   }
@@ -71,10 +78,12 @@ function parseRule(record: Record<string, unknown>): FaultRule | string {
 }
 
 export async function GET(request: Request): Promise<Response> {
+  const traceparent = extractValidTraceparent(request);
   try {
     const upstream = await fetchBankSimulatorApi({
       method: "GET",
       path: "/admin/faults",
+      headers: traceparent ? { traceparent } : undefined,
       signal: request.signal,
     });
     return await relayJsonResponse(upstream);
@@ -125,11 +134,13 @@ export async function PUT(request: Request): Promise<Response> {
     policy.by_bic = byBic;
   }
 
+  const traceparent = extractValidTraceparent(request);
   try {
     const upstream = await fetchBankSimulatorApi({
       method: "PUT",
       path: "/admin/faults",
       body: policy,
+      headers: traceparent ? { traceparent } : undefined,
       signal: request.signal,
     });
     return await relayJsonResponse(upstream);

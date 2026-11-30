@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("EuroClear Instant Console E2E smoke", () => {
+  test.afterEach(async ({ request }) => {
+    // Always restore bank-simulator to healthy accept-all so retries start clean.
+    await request.post("/api/faults/reset");
+  });
+
   test("verifies security headers and live EPC VoP MTCH, CMTC, and NMTC flows", async ({ page }) => {
     const response = await page.goto("/");
     expect(response).not.toBeNull();
@@ -36,22 +41,42 @@ test.describe("EuroClear Instant Console E2E smoke", () => {
   }) => {
     await page.goto("/");
 
-    // Fault Injection tab -> arm timeout_12s -> reset back to accept
-    await page.getByRole("tab", { name: "Fault Injection & Timeline" }).click();
+    // Fault Injection tab -> wait for initial GET /api/faults before mutating
+    const [initialFaultsRes] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/api/faults") && r.request().method() === "GET"),
+      page.getByRole("tab", { name: "Fault Injection & Timeline" }).click(),
+    ]);
+    expect(initialFaultsRes.status()).toBe(200);
     await expect(page.getByText("Active: accept")).toBeVisible();
 
-    await page.getByRole("button", { name: "12s Timeout (pacs.004)" }).click();
+    const [putFaultRes] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("/api/faults") && r.request().method() === "PUT"),
+      page.getByRole("button", { name: "12s Timeout (pacs.004)" }).click(),
+    ]);
+    expect(putFaultRes.status()).toBe(200);
     await expect(page.getByText("Active: timeout_12s")).toBeVisible();
     await expect(page.getByText("pacs.028 + pacs.004")).toBeVisible();
 
-    await page.getByRole("button", { name: "Reset Simulator" }).click();
+    const [resetRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes("/api/faults/reset") && r.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Reset Simulator" }).click(),
+    ]);
+    expect(resetRes.status()).toBe(200);
     await expect(page.getByText("Active: accept")).toBeVisible();
 
-    // Ledger, Fraud & Reconciliation tab -> verify zero-sum invariants & clean reconciliation
+    // Ledger, Fraud & Reconciliation tab -> verify live invariants & explicit POST /api/reconciliation/run
     await page.getByRole("tab", { name: "Ledger, Fraud & Reconciliation" }).click();
     await expect(page.getByText(/Invariants OK \(Zero-Sum\)/)).toBeVisible();
 
-    await page.getByRole("button", { name: "Run Reconciliation Now" }).click();
+    const [reconRunRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes("/api/reconciliation/run") && r.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Run Reconciliation Now" }).click(),
+    ]);
+    expect(reconRunRes.status()).toBe(200);
     await expect(page.getByText(/Clean · 0 breaks/)).toBeVisible();
   });
 });

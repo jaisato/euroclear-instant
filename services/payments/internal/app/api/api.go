@@ -352,6 +352,9 @@ func (h *fraudHandlers) listAlerts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if limit == 0 {
+		limit = 50
+	}
 	alerts, err := h.store.ListRecent(r.Context(), limit)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

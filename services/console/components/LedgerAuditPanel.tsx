@@ -3,11 +3,31 @@
 import { useEffect, useState } from "react";
 import { formatEurMinor, formatIban } from "@/lib/format";
 import { parseJsonSafe } from "@/lib/http";
-import type { LedgerAuditView, ProblemDetails } from "@/lib/types";
+import type { AuditInvariants, LedgerAuditView, ProblemDetails } from "@/lib/types";
 
 type LedgerAuditPanelProps = {
   active: boolean;
 };
+
+function invariantDriftDetails(inv: AuditInvariants): string[] {
+  const issues: string[] = [];
+  if (inv.total_postings_sum !== 0) {
+    issues.push(`sum(postings) = ${formatEurMinor(inv.total_postings_sum)}`);
+  }
+  if (inv.unbalanced_journals > 0) {
+    issues.push(`unbalanced journals: ${inv.unbalanced_journals}`);
+  }
+  if (inv.mismatched_account_heads > 0) {
+    issues.push(`mismatched account_heads: ${inv.mismatched_account_heads}`);
+  }
+  if (inv.negative_accounts > 0) {
+    issues.push(`negative non-overdraft accounts: ${inv.negative_accounts}`);
+  }
+  if (inv.mismatched_active_holds > 0) {
+    issues.push(`mismatched active holds: ${inv.mismatched_active_holds}`);
+  }
+  return issues;
+}
 
 export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
   const [audit, setAudit] = useState<LedgerAuditView | null>(null);
@@ -37,6 +57,8 @@ export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
       });
     return () => ac.abort();
   }, [active, refreshTick]);
+
+  const driftIssues = audit && !audit.invariants.ok ? invariantDriftDetails(audit.invariants) : [];
 
   return (
     <section className="panel" aria-label="Double-entry ledger audit viewer">
@@ -71,6 +93,14 @@ export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
         </div>
       )}
 
+      {driftIssues.length > 0 && (
+        <div className="alert alert--danger" role="alert">
+          <p>
+            <strong>Accounting invariant failure:</strong> {driftIssues.join(" · ")}
+          </p>
+        </div>
+      )}
+
       {!audit && !error && (
         <div className="empty-state" role="status">
           <p>Loading repeatable-read ledger snapshot…</p>
@@ -100,11 +130,18 @@ export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
             </div>
           </div>
 
-          <h3 className="section-subheading">Accounts &amp; Verifiable Heads</h3>
+          <h3 id="ledger-accounts-heading" className="section-subheading">
+            Accounts &amp; Verifiable Heads
+          </h3>
           {audit.accounts.length === 0 ? (
             <p className="muted">No ledger accounts provisioned yet.</p>
           ) : (
-            <div className="table-wrap">
+            <div
+              className="table-wrap"
+              role="region"
+              aria-labelledby="ledger-accounts-heading"
+              tabIndex={0}
+            >
               <table className="data-table">
                 <thead>
                   <tr>
@@ -132,11 +169,18 @@ export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
             </div>
           )}
 
-          <h3 className="section-subheading">Immutable Double-Entry Postings</h3>
+          <h3 id="ledger-postings-heading" className="section-subheading">
+            Immutable Double-Entry Postings
+          </h3>
           {audit.postings.length === 0 ? (
             <p className="muted">No ledger postings recorded yet.</p>
           ) : (
-            <div className="table-wrap">
+            <div
+              className="table-wrap"
+              role="region"
+              aria-labelledby="ledger-postings-heading"
+              tabIndex={0}
+            >
               <table className="data-table">
                 <thead>
                   <tr>
@@ -162,11 +206,18 @@ export function LedgerAuditPanel({ active }: LedgerAuditPanelProps) {
             </div>
           )}
 
-          <h3 className="section-subheading">Transactional Outbox (CDC Feed)</h3>
+          <h3 id="ledger-outbox-heading" className="section-subheading">
+            Transactional Outbox (CDC Feed)
+          </h3>
           {audit.outbox.length === 0 ? (
             <p className="muted">No outbox events recorded yet.</p>
           ) : (
-            <div className="table-wrap">
+            <div
+              className="table-wrap"
+              role="region"
+              aria-labelledby="ledger-outbox-heading"
+              tabIndex={0}
+            >
               <table className="data-table">
                 <thead>
                   <tr>

@@ -2,6 +2,7 @@ import {
   extractValidTraceparent,
   fetchPaymentsApi,
   mapUpstreamFailure,
+  MAX_AUDIT_BODY_BYTES,
   parseLimitQuery,
   relayJsonResponse,
 } from "@/lib/upstream";
@@ -22,7 +23,7 @@ export async function GET(request: Request): Promise<Response> {
       headers: traceparent ? { traceparent } : undefined,
       signal: request.signal,
     });
-    return await relayJsonResponse(upstream);
+    return await relayJsonResponse(upstream, [], MAX_AUDIT_BODY_BYTES);
   } catch (err) {
     return mapUpstreamFailure(err, "payments-api");
   }

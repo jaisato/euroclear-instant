@@ -14,7 +14,14 @@ afterAll(() => server.close());
 describe("FaultInjectorPanel", () => {
   it("loads active fault policy, applies presets, submits custom policy, and resets simulator", async () => {
     const user = userEvent.setup();
-    let current: FaultPolicy = { mode: "accept", latency_ms: 0, reject_code: "AC04", failure_rate: 0, seed: 42 };
+    let current: FaultPolicy = {
+      mode: "accept",
+      latency_ms: 0,
+      reject_code: "AC04",
+      failure_rate: 0,
+      seed: 42,
+      by_bic: { COBADEFFXXX: { mode: "delay", latency_ms: 200 } },
+    };
     server.use(
       http.get("*/api/faults", () => HttpResponse.json(current)),
       http.put("*/api/faults", async ({ request }) => {
@@ -66,9 +73,17 @@ describe("FaultInjectorPanel", () => {
     await user.type(code, "AM04");
     const seedInput = screen.getByLabelText("PRNG Seed");
     await user.clear(seedInput);
-    await user.type(seedInput, "99");
+    await user.type(seedInput, "abc");
+    await user.click(screen.getByRole("button", { name: "Apply Fault Policy" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/valid integer/);
+
+    // Seed 0 must be preserved (not coerced to 42)
+    await user.clear(seedInput);
+    await user.type(seedInput, "0");
     await user.click(screen.getByRole("button", { name: "Apply Fault Policy" }));
     expect(await screen.findByText("Active: delay")).toBeInTheDocument();
+    expect(current.seed).toBe(0);
+    expect(current.by_bic).toEqual({ COBADEFFXXX: { mode: "delay", latency_ms: 200 } });
 
     // Reset simulator
     await user.click(screen.getByRole("button", { name: "Reset Simulator" }));

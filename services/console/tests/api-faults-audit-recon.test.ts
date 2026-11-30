@@ -42,13 +42,17 @@ describe("Fault injection BFF routes", () => {
       ),
     );
 
-    const getRes = await getFaults(new Request("http://localhost/api/faults"));
+    const trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const getRes = await getFaults(
+      new Request("http://localhost/api/faults", { headers: { traceparent: trace } }),
+    );
     expect(getRes.status).toBe(200);
     await expect(getRes.json()).resolves.toMatchObject({ mode: "accept" });
 
     const putRes = await putFaults(
       new Request("http://localhost/api/faults", {
         method: "PUT",
+        headers: { traceparent: trace },
         body: JSON.stringify({
           mode: "timeout_12s",
           latency_ms: 12000,
@@ -71,7 +75,10 @@ describe("Fault injection BFF routes", () => {
     });
 
     const resetRes = await resetFaults(
-      new Request("http://localhost/api/faults/reset", { method: "POST" }),
+      new Request("http://localhost/api/faults/reset", {
+        method: "POST",
+        headers: { traceparent: trace },
+      }),
     );
     expect(resetRes.status).toBe(200);
   });
@@ -85,6 +92,7 @@ describe("Fault injection BFF routes", () => {
     expect(badJson.status).toBe(400);
 
     for (const badBody of [
+      { mode: 123 },
       { mode: "nuke" },
       { mode: "delay", latency_ms: 99_999 },
       { mode: "reject", reject_code: 123 },
@@ -163,10 +171,24 @@ describe("Audit, Fraud, and Reconciliation BFF routes", () => {
         )
       ).status,
     ).toBe(200);
-    expect((await getReconReport(new Request("http://localhost/api/reconciliation/report"))).status).toBe(200);
     expect(
-      (await runRecon(new Request("http://localhost/api/reconciliation/run", { method: "POST" })))
-        .status,
+      (
+        await getReconReport(
+          new Request("http://localhost/api/reconciliation/report", {
+            headers: { traceparent: trace },
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await runRecon(
+          new Request("http://localhost/api/reconciliation/run", {
+            method: "POST",
+            headers: { traceparent: trace },
+          }),
+        )
+      ).status,
     ).toBe(200);
   });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatEurMinor, formatIban } from "@/lib/format";
 import { parseJsonSafe } from "@/lib/http";
 import type { FraudAlert, ProblemDetails, ReconciliationReport } from "@/lib/types";
@@ -13,74 +13,126 @@ function severityTone(severity: FraudAlert["severity"]): "warn" | "danger" {
   return severity === "critical" || severity === "high" ? "danger" : "warn";
 }
 
+type ReconStatusBadge = {
+  tone: "ok" | "info" | "danger";
+  symbol: string;
+  label: string;
+};
+
+function getReconBadge(report: ReconciliationReport): ReconStatusBadge {
+  if (!report.liquidity.invariants_ok) {
+    return { tone: "danger", symbol: "✕", label: "Invariant Drift Detected" };
+  }
+  if (!report.latest_run) {
+    return { tone: "info", symbol: "◌", label: "Pending first run" };
+  }
+  if (report.latest_run.status === "failed") {
+    return { tone: "danger", symbol: "✕", label: "Last run failed" };
+  }
+  if (report.breaks.length > 0 || report.latest_run.status === "breaks_found") {
+    return { tone: "danger", symbol: "!", label: `${report.breaks.length} break(s)` };
+  }
+  return { tone: "ok", symbol: "✓", label: "Clean · 0 breaks" };
+}
+
 export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
   const [report, setReport] = useState<ReconciliationReport | null>(null);
   const [alerts, setAlerts] = useState<FraudAlert[]>([]);
+  const [alertsLoaded, setAlertsLoaded] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [runningRecon, setRunningRecon] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [reconError, setReconError] = useState<string | null>(null);
+  const [fraudError, setFraudError] = useState<string | null>(null);
+
+  const reconSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!active) {
       return;
     }
+    const seq = ++reconSeqRef.current;
     const ac = new AbortController();
-    Promise.all([
+    loadAbortRef.current = ac;
+
+    Promise.allSettled([
       fetch("/api/reconciliation/report", { cache: "no-store", signal: ac.signal }),
       fetch("/api/fraud/alerts?limit=50", { cache: "no-store", signal: ac.signal }),
-    ])
-      .then(async ([reconRes, fraudRes]) => {
-        const reconData = await parseJsonSafe<ReconciliationReport & Partial<ProblemDetails>>(
-          reconRes,
-        );
+    ]).then(async ([reconOutcome, fraudOutcome]) => {
+      if (ac.signal.aborted) return;
+
+      if (seq === reconSeqRef.current) {
+        if (reconOutcome.status === "rejected") {
+          setReconError("Could not reach reconciliation service.");
+        } else {
+          const reconData = await parseJsonSafe<ReconciliationReport & Partial<ProblemDetails>>(
+            reconOutcome.value,
+          );
+          if (ac.signal.aborted || seq !== reconSeqRef.current) return;
+          if (!reconOutcome.value.ok) {
+            setReconError(
+              reconData.detail ??
+                `Failed to load reconciliation report (HTTP ${reconOutcome.value.status}).`,
+            );
+          } else {
+            setReconError(null);
+            setReport(reconData);
+          }
+        }
+      }
+
+      if (fraudOutcome.status === "rejected") {
+        setFraudError("Could not reach fraud alerts endpoint.");
+      } else {
         const fraudData = await parseJsonSafe<{ alerts?: FraudAlert[] } & Partial<ProblemDetails>>(
-          fraudRes,
+          fraudOutcome.value,
         );
         if (ac.signal.aborted) return;
-
-        let nextErr: string | null = null;
-        if (!reconRes.ok) {
-          nextErr =
-            reconData.detail ?? `Failed to load reconciliation report (HTTP ${reconRes.status}).`;
+        if (!fraudOutcome.value.ok) {
+          setFraudError(
+            fraudData.detail ?? `Failed to load fraud alerts (HTTP ${fraudOutcome.value.status}).`,
+          );
         } else {
-          setReport(reconData);
-        }
-        if (!fraudRes.ok) {
-          nextErr =
-            nextErr ?? fraudData.detail ?? `Failed to load fraud alerts (HTTP ${fraudRes.status}).`;
-        } else {
+          setFraudError(null);
           setAlerts(fraudData.alerts ?? []);
+          setAlertsLoaded(true);
         }
-        setError(nextErr);
-      })
-      .catch(() => {
-        if (!ac.signal.aborted) {
-          setError("Could not reach reconciliation or fraud audit services.");
-        }
-      });
-    return () => ac.abort();
+      }
+    });
+
+    return () => {
+      ac.abort();
+      if (loadAbortRef.current === ac) {
+        loadAbortRef.current = null;
+      }
+    };
   }, [active, refreshTick]);
 
   async function handleRunReconciliation() {
+    const seq = ++reconSeqRef.current;
     setRunningRecon(true);
-    setError(null);
+    setReconError(null);
     try {
       const res = await fetch("/api/reconciliation/run", { method: "POST" });
       const data = await parseJsonSafe<ReconciliationReport & Partial<ProblemDetails>>(res);
+      if (seq !== reconSeqRef.current) return;
       if (!res.ok) {
-        setError(data.detail ?? `Reconciliation run failed (HTTP ${res.status}).`);
+        setReconError(data.detail ?? `Reconciliation run failed (HTTP ${res.status}).`);
         return;
       }
       setReport(data);
     } catch {
-      setError("Could not reach reconciliation service to run check.");
+      if (seq === reconSeqRef.current) {
+        setReconError("Could not reach reconciliation service to run check.");
+      }
     } finally {
-      setRunningRecon(false);
+      if (seq === reconSeqRef.current) {
+        setRunningRecon(false);
+      }
     }
   }
 
-  const reconClean =
-    report !== null && report.liquidity.invariants_ok && report.breaks.length === 0;
+  const badge = report ? getReconBadge(report) : null;
 
   return (
     <div className="audit-stack">
@@ -88,18 +140,10 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
         <div className="panel-header">
           <h2>24/7 Reconciliation &amp; Liquidity</h2>
           <div className="env-meta">
-            {report && (
-              <span
-                className={`pill ${reconClean ? "pill--ok" : "pill--danger"}`}
-                role="status"
-                aria-live="polite"
-              >
-                <span aria-hidden="true">{reconClean ? "✓" : "!"}</span>
-                <span>
-                  {reconClean
-                    ? `Clean · ${report.breaks.length} breaks`
-                    : `${report.breaks.length} break(s)`}
-                </span>
+            {badge && (
+              <span className={`pill pill--${badge.tone}`} role="status" aria-live="polite">
+                <span aria-hidden="true">{badge.symbol}</span>
+                <span>{badge.label}</span>
               </span>
             )}
             <button
@@ -113,9 +157,23 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
           </div>
         </div>
 
-        {error && (
+        {reconError && (
           <div className="alert alert--danger" role="alert">
-            <p>{error}</p>
+            <p>{reconError}</p>
+          </div>
+        )}
+
+        {report?.latest_run?.status === "failed" && report.latest_run.error_message && (
+          <div className="alert alert--danger" role="alert">
+            <p>
+              <strong>Latest reconciliation run failed:</strong> {report.latest_run.error_message}
+            </p>
+          </div>
+        )}
+
+        {!report && !reconError && (
+          <div className="empty-state" role="status">
+            <p>Loading 24/7 liquidity &amp; reconciliation status…</p>
           </div>
         )}
 
@@ -148,13 +206,20 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
 
             {report.breaks.length > 0 && (
               <>
-                <h3 className="section-subheading">Reconciliation Breaks</h3>
-                <div className="table-wrap">
+                <h3 id="recon-breaks-heading" className="section-subheading">
+                  Reconciliation Breaks
+                </h3>
+                <div
+                  className="table-wrap"
+                  role="region"
+                  aria-labelledby="recon-breaks-heading"
+                  tabIndex={0}
+                >
                   <table className="data-table">
                     <thead>
                       <tr>
                         <th scope="col">Break Type</th>
-                        <th scope="col">EndToEndId</th>
+                        <th scope="col">EndToEndId / UETR</th>
                         <th scope="col">Ledger Amount</th>
                         <th scope="col">Bank Amount</th>
                       </tr>
@@ -163,16 +228,14 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
                       {report.breaks.map((b) => (
                         <tr key={b.id}>
                           <td className="mono">{b.break_type}</td>
-                          <td className="mono">{b.end_to_end_id}</td>
+                          <td className="mono">{b.end_to_end_id || b.uetr}</td>
                           <td className="mono">
-                            {b.ledger_amount_minor !== undefined
+                            {b.ledger_amount_minor != null
                               ? formatEurMinor(b.ledger_amount_minor)
                               : "—"}
                           </td>
                           <td className="mono">
-                            {b.bank_amount_minor !== undefined
-                              ? formatEurMinor(b.bank_amount_minor)
-                              : "—"}
+                            {b.bank_amount_minor != null ? formatEurMinor(b.bank_amount_minor) : "—"}
                           </td>
                         </tr>
                       ))}
@@ -187,7 +250,7 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
 
       <section className="panel" aria-label="Real-time fraud alerts">
         <div className="panel-header">
-          <h2>Fraud Velocity Alerts</h2>
+          <h2 id="fraud-alerts-heading">Fraud Velocity Alerts</h2>
           <button
             type="button"
             className="btn btn--secondary btn--compact"
@@ -197,7 +260,19 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
           </button>
         </div>
 
-        {alerts.length === 0 ? (
+        {fraudError && (
+          <div className="alert alert--danger" role="alert">
+            <p>{fraudError}</p>
+          </div>
+        )}
+
+        {!alertsLoaded && !fraudError && (
+          <div className="empty-state" role="status">
+            <p>Loading fraud velocity alerts…</p>
+          </div>
+        )}
+
+        {alertsLoaded && alerts.length === 0 && !fraudError && (
           <div className="empty-state" role="status">
             <p>No fraud velocity alerts triggered.</p>
             <p className="muted">
@@ -205,8 +280,15 @@ export function FraudAndReconPanel({ active }: FraudAndReconPanelProps) {
               cumulative window amount, and high-value transfers (&ge; €5,000.00).
             </p>
           </div>
-        ) : (
-          <div className="table-wrap">
+        )}
+
+        {alerts.length > 0 && (
+          <div
+            className="table-wrap"
+            role="region"
+            aria-labelledby="fraud-alerts-heading"
+            tabIndex={0}
+          >
             <table className="data-table">
               <thead>
                 <tr>

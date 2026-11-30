@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parseJsonSafe } from "@/lib/http";
 import type { FaultMode, FaultPolicy, ProblemDetails } from "@/lib/types";
 
@@ -11,64 +11,15 @@ type FaultPreset = {
   latency_ms: number;
   reject_code: string;
   failure_rate: number;
-  summary: string;
 };
 
 const FAULT_PRESETS: readonly FaultPreset[] = [
-  {
-    id: "healthy",
-    label: "Healthy (accept)",
-    mode: "accept",
-    latency_ms: 0,
-    reject_code: "AC04",
-    failure_rate: 0,
-    summary: "Immediate pacs.002 ACCP acknowledgement inside the 10 s SLA.",
-  },
-  {
-    id: "timeout-12s",
-    label: "12s Timeout (pacs.004)",
-    mode: "timeout_12s",
-    latency_ms: 12_000,
-    reject_code: "AC04",
-    failure_rate: 1,
-    summary: "Breaches 10 s SCT Inst budget -> Temporal triggers pacs.028/pacs.004 & hold release.",
-  },
-  {
-    id: "drop",
-    label: "Post-Commit Drop (pacs.028)",
-    mode: "drop",
-    latency_ms: 0,
-    reject_code: "AC04",
-    failure_rate: 1,
-    summary: "Receiving PSP settles then drops HTTP ACK -> Temporal resolves via pacs.028 inquiry.",
-  },
-  {
-    id: "partition",
-    label: "Partition (NOOR)",
-    mode: "partition",
-    latency_ms: 0,
-    reject_code: "AC04",
-    failure_rate: 1,
-    summary: "Network partition prevents pacs.008 delivery -> inquiry returns NOOR -> safe revert.",
-  },
-  {
-    id: "reject-ac04",
-    label: "Reject (AC04 Closed)",
-    mode: "reject",
-    latency_ms: 0,
-    reject_code: "AC04",
-    failure_rate: 1,
-    summary: "Receiving PSP returns immediate pacs.002 RJCT (AC04) -> hold released immediately.",
-  },
-  {
-    id: "duplicate-ack",
-    label: "Duplicate ACK",
-    mode: "duplicate_ack",
-    latency_ms: 0,
-    reject_code: "AC04",
-    failure_rate: 1,
-    summary: "Emits duplicate ACCP acknowledgement to verify idempotent ledger settlement.",
-  },
+  { id: "healthy", label: "Healthy (accept)", mode: "accept", latency_ms: 0, reject_code: "AC04", failure_rate: 0 },
+  { id: "timeout-12s", label: "12s Timeout (pacs.004)", mode: "timeout_12s", latency_ms: 12_000, reject_code: "AC04", failure_rate: 1 },
+  { id: "drop", label: "Post-Commit Drop (pacs.028)", mode: "drop", latency_ms: 0, reject_code: "AC04", failure_rate: 1 },
+  { id: "partition", label: "Partition (NOOR)", mode: "partition", latency_ms: 0, reject_code: "AC04", failure_rate: 1 },
+  { id: "reject-ac04", label: "Reject (AC04 Closed)", mode: "reject", latency_ms: 0, reject_code: "AC04", failure_rate: 1 },
+  { id: "duplicate-ack", label: "Duplicate ACK", mode: "duplicate_ack", latency_ms: 0, reject_code: "AC04", failure_rate: 1 },
 ];
 
 type WorkflowStage = {
@@ -125,6 +76,19 @@ function stagesForMode(mode: FaultMode): WorkflowStage[] {
   }
 }
 
+const STRICT_INT_RE = /^-?\d+$/;
+const STRICT_NONNEG_INT_RE = /^\d+$/;
+const STRICT_RATE_RE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/;
+
+function parseStrictSeed(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_INT_RE.test(trimmed)) {
+    return null;
+  }
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 type FaultInjectorPanelProps = {
   active: boolean;
 };
@@ -137,6 +101,7 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
     failure_rate: 0,
     seed: 42,
   });
+  const [loaded, setLoaded] = useState(false);
   const [mode, setMode] = useState<FaultMode>("accept");
   const [latencyMs, setLatencyMs] = useState("0");
   const [rejectCode, setRejectCode] = useState("AC04");
@@ -147,8 +112,12 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const reqSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
   const syncFromPolicy = useCallback((next: FaultPolicy) => {
     setPolicy(next);
+    setLoaded(true);
     setMode(next.mode);
     setLatencyMs(String(next.latency_ms ?? 0));
     setRejectCode(next.reject_code ?? "AC04");
@@ -160,11 +129,14 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
     if (!active) {
       return;
     }
+    const seq = ++reqSeqRef.current;
     const ac = new AbortController();
+    loadAbortRef.current = ac;
+
     fetch("/api/faults", { cache: "no-store", signal: ac.signal })
       .then(async (res) => {
         const data = await parseJsonSafe<FaultPolicy & Partial<ProblemDetails>>(res);
-        if (ac.signal.aborted) return;
+        if (ac.signal.aborted || seq !== reqSeqRef.current) return;
         if (!res.ok) {
           setErrorMessage(data.detail ?? `Failed to load fault policy (HTTP ${res.status}).`);
           return;
@@ -173,24 +145,37 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
         syncFromPolicy(data);
       })
       .catch(() => {
-        if (!ac.signal.aborted) {
+        if (!ac.signal.aborted && seq === reqSeqRef.current) {
           setErrorMessage("Could not reach bank-simulator fault control API.");
         }
       });
-    return () => ac.abort();
+
+    return () => {
+      ac.abort();
+      if (loadAbortRef.current === ac) {
+        loadAbortRef.current = null;
+      }
+    };
   }, [active, refreshTick, syncFromPolicy]);
 
   async function applyPolicy(nextPolicy: FaultPolicy, label?: string) {
+    loadAbortRef.current?.abort();
+    const seq = ++reqSeqRef.current;
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      const payload: FaultPolicy = {
+        ...nextPolicy,
+        ...(policy.by_bic && Object.keys(policy.by_bic).length > 0 ? { by_bic: policy.by_bic } : {}),
+      };
       const res = await fetch("/api/faults", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(nextPolicy),
+        body: JSON.stringify(payload),
       });
       const data = await parseJsonSafe<FaultPolicy & Partial<ProblemDetails>>(res);
+      if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
         setErrorMessage(data.detail ?? `Failed to update fault policy (HTTP ${res.status}).`);
         return;
@@ -198,41 +183,56 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
       syncFromPolicy(data);
       setStatusMessage(label ? `Applied preset: ${label}` : `Active fault mode set to ${data.mode}.`);
     } catch {
-      setErrorMessage("Could not reach bank-simulator to update fault policy.");
+      if (seq === reqSeqRef.current) {
+        setErrorMessage("Could not reach bank-simulator to update fault policy.");
+      }
     } finally {
-      setSaving(false);
+      if (seq === reqSeqRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function handleFormSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const parsedLatency = Number.parseInt(latencyMs, 10);
-    const parsedRate = Number.parseFloat(failureRate);
-    const parsedSeed = Number.parseInt(seed, 10);
-    if (!Number.isInteger(parsedLatency) || parsedLatency < 0 || parsedLatency > 60_000) {
+    const latencyTrim = latencyMs.trim();
+    const rateTrim = failureRate.trim();
+    const parsedLatency = STRICT_NONNEG_INT_RE.test(latencyTrim) ? Number(latencyTrim) : -1;
+    const parsedRate = STRICT_RATE_RE.test(rateTrim) ? Number(rateTrim) : -1;
+    const parsedSeed = parseStrictSeed(seed);
+
+    if (!Number.isSafeInteger(parsedLatency) || parsedLatency < 0 || parsedLatency > 60_000) {
       setErrorMessage("Latency must be an integer between 0 and 60000 ms.");
       return;
     }
-    if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 1) {
-      setErrorMessage("Failure rate must be between 0 and 1.");
+    if (parsedRate < 0 || parsedRate > 1) {
+      setErrorMessage("Failure rate must be a number between 0 and 1.");
       return;
     }
+    if (parsedSeed === null) {
+      setErrorMessage("PRNG seed must be a valid integer.");
+      return;
+    }
+
     await applyPolicy({
       mode,
       latency_ms: parsedLatency,
       reject_code: rejectCode.trim().toUpperCase(),
       failure_rate: parsedRate,
-      seed: Number.isSafeInteger(parsedSeed) ? parsedSeed : 42,
+      seed: parsedSeed,
     });
   }
 
   async function handleReset() {
+    loadAbortRef.current?.abort();
+    const seq = ++reqSeqRef.current;
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       const res = await fetch("/api/faults/reset", { method: "POST" });
       const data = await parseJsonSafe<FaultPolicy & Partial<ProblemDetails>>(res);
+      if (seq !== reqSeqRef.current) return;
       if (!res.ok) {
         setErrorMessage(data.detail ?? `Reset failed (HTTP ${res.status}).`);
         return;
@@ -240,9 +240,13 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
       syncFromPolicy(data);
       setStatusMessage("Bank simulator reset to healthy accept-all policy and cleared transfer state.");
     } catch {
-      setErrorMessage("Could not reach bank-simulator to reset policy.");
+      if (seq === reqSeqRef.current) {
+        setErrorMessage("Could not reach bank-simulator to reset policy.");
+      }
     } finally {
-      setSaving(false);
+      if (seq === reqSeqRef.current) {
+        setSaving(false);
+      }
     }
   }
 
@@ -255,8 +259,8 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
         <div className="panel-header">
           <h2>Receiving Bank Fault Injector</h2>
           <div className="env-meta">
-            <span className={`pill pill--${activeTone}`} role="status" aria-live="polite">
-              Active: {policy.mode}
+            <span className={`pill pill--${loaded ? activeTone : "info"}`} role="status" aria-live="polite">
+              {loaded ? `Active: ${policy.mode}` : "Syncing policy…"}
             </span>
             <button
               type="button"
@@ -276,19 +280,20 @@ export function FaultInjectorPanel({ active }: FaultInjectorPanelProps) {
               type="button"
               className="preset-btn"
               disabled={saving}
-              aria-pressed={policy.mode === preset.mode}
-              onClick={() =>
+              aria-pressed={loaded && policy.mode === preset.mode}
+              onClick={() => {
+                const parsedSeed = parseStrictSeed(seed);
                 void applyPolicy(
                   {
                     mode: preset.mode,
                     latency_ms: preset.latency_ms,
                     reject_code: preset.reject_code,
                     failure_rate: preset.failure_rate,
-                    seed: Number.parseInt(seed, 10) || 42,
+                    seed: parsedSeed ?? 42,
                   },
                   preset.label,
-                )
-              }
+                );
+              }}
             >
               {preset.label}
             </button>

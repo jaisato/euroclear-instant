@@ -6,6 +6,7 @@ const TRACEPARENT_RE = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 5_000;
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 export const MAX_UPSTREAM_BODY_BYTES = 256 * 1024;
+export const MAX_AUDIT_BODY_BYTES = 1024 * 1024;
 
 export function isValidUuid(value: string): boolean {
   return UUID_RE.test(value);
