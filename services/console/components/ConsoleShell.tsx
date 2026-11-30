@@ -1,6 +1,9 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { FaultInjectorPanel } from "@/components/FaultInjectorPanel";
+import { FraudAndReconPanel } from "@/components/FraudAndReconPanel";
+import { LedgerAuditPanel } from "@/components/LedgerAuditPanel";
 import { TransferSimulator } from "@/components/TransferSimulator";
 import type { ServiceInfo } from "@/lib/config";
 
@@ -111,13 +114,7 @@ export function ConsoleShell({ info }: ConsoleShellProps) {
           tabIndex={0}
           hidden={activeTab !== "faults"}
         >
-          <section className="panel">
-            <h2>Fault Injection &amp; Workflow Timeline</h2>
-            <p className="muted">
-              Receiving-bank fault controls (timeout_12s, drop, partition, duplicate_ack) and ISO
-              20022 message timeline arrive in PR 4.2.
-            </p>
-          </section>
+          <FaultInjectorPanel active={activeTab === "faults"} />
         </div>
 
         <div
@@ -127,13 +124,10 @@ export function ConsoleShell({ info }: ConsoleShellProps) {
           tabIndex={0}
           hidden={activeTab !== "audit"}
         >
-          <section className="panel">
-            <h2>Ledger, Fraud &amp; Reconciliation Audit</h2>
-            <p className="muted">
-              Double-entry postings viewer, outbox feed, velocity fraud alerts, and 24/7
-              reconciliation report arrive in PR 4.2.
-            </p>
-          </section>
+          <div className="audit-stack">
+            <LedgerAuditPanel active={activeTab === "audit"} />
+            <FraudAndReconPanel active={activeTab === "audit"} />
+          </div>
         </div>
       </main>
 

@@ -225,6 +225,64 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
 
+  /v1/audit/ledger:
+    get:
+      summary: Read-only repeatable-read snapshot of ledger invariants, accounts, postings, holds, outbox and recent payments
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: Repeatable-read ledger audit snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checked_at, invariants, accounts, postings, holds, outbox, payments]
+                properties:
+                  checked_at: { type: string, format: date-time }
+                  invariants: { type: object }
+                  accounts: { type: array, items: { type: object } }
+                  postings: { type: array, items: { type: object } }
+                  holds: { type: array, items: { type: object } }
+                  outbox: { type: array, items: { type: object } }
+                  payments: { type: array, items: { $ref: "#/components/schemas/Payment" } }
+        "400":
+          $ref: "#/components/responses/Problem"
+
+  /v1/fraud/alerts:
+    get:
+      summary: List recent real-time velocity and high-value fraud alerts
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Recent fraud alerts (newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [alerts]
+                properties:
+                  alerts:
+                    type: array
+                    items: { type: object }
+        "400":
+          $ref: "#/components/responses/Problem"
+
 components:
   responses:
     Problem:

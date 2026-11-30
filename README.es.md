@@ -52,7 +52,7 @@ Se construye por fases, con cada feature en su propia rama y pull request:
 | 1 | Ledger de doble entrada e ISO 20022 | ✅ Completada |
 | 2 | VoP (Rust) y cribado de sanciones | ✅ Completada |
 | 3 | Temporal, outbox/CDC, fraude y reconciliación | ✅ Completada |
-| 4 | Consola | ⏳ |
+| 4 | Consola | ✅ Completada |
 | 5 | Plataforma de producción (Hetzner + k3s + Cloudflare) | ⏳ |
 | 6 | Observabilidad, carga y evidencias de caos | ⏳ |
 | 7 | ADRs, diagramas C4 y resultados medidos | ⏳ |

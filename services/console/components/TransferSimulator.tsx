@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PaymentLiveStatus } from "@/components/PaymentLiveStatus";
 import { VopResultCard } from "@/components/VopResultCard";
 import { generateEndToEndId, generateIdempotencyKey, parseEurToMinor } from "@/lib/format";
+import { parseJsonSafe } from "@/lib/http";
 import { DEFAULT_DEBTOR_ACCOUNT_ID, DEFAULT_SCENARIO, DEMO_SCENARIOS } from "@/lib/presets";
 import type { DemoScenario, PartyType, Payment, ProblemDetails, VopResponse } from "@/lib/types";
 import { usePaymentStream } from "@/lib/use-payment-stream";
@@ -127,7 +128,7 @@ export function TransferSimulator() {
           bic: form.creditorBic,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as VopResponse & Partial<ProblemDetails>;
+      const data = await parseJsonSafe<VopResponse & Partial<ProblemDetails>>(res);
       if (seq !== vopSeqRef.current) {
         return;
       }
@@ -190,7 +191,7 @@ export function TransferSimulator() {
           remittance_info: form.remittanceInfo.trim() || undefined,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as Payment & Partial<ProblemDetails>;
+      const data = await parseJsonSafe<Payment & Partial<ProblemDetails>>(res);
       if (!res.ok) {
         setErrorBanner(problemMessage(data, `Transfer rejected (HTTP ${res.status})`));
         return;

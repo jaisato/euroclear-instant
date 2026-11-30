@@ -6,6 +6,7 @@ const TRACEPARENT_RE = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 5_000;
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 export const MAX_UPSTREAM_BODY_BYTES = 256 * 1024;
+export const MAX_AUDIT_BODY_BYTES = 1024 * 1024;
 
 export function isValidUuid(value: string): boolean {
   return UUID_RE.test(value);
@@ -17,6 +18,32 @@ export function extractValidTraceparent(request: Request): string | undefined {
     return undefined;
   }
   return raw;
+}
+
+export function parseLimitQuery(
+  request: Request,
+  fallback = 25,
+  max = 100,
+): { ok: true; limit: number } | { ok: false; response: Response } {
+  const url = new URL(request.url);
+  const raw = url.searchParams.get("limit");
+  if (raw === null || raw === "") {
+    return { ok: true, limit: fallback };
+  }
+  if (!/^\d+$/.test(raw)) {
+    return {
+      ok: false,
+      response: problemResponse(400, "invalid_query", `limit must be an integer in 1..${max}`),
+    };
+  }
+  const value = Number.parseInt(raw, 10);
+  if (value < 1 || value > max) {
+    return {
+      ok: false,
+      response: problemResponse(400, "invalid_query", `limit must be an integer in 1..${max}`),
+    };
+  }
+  return { ok: true, limit: value };
 }
 
 export function problemResponse(status: number, code: string, detail: string): Response {
@@ -139,13 +166,8 @@ export type ProxyOptions = {
   signal?: AbortSignal;
 };
 
-/**
- * Calls the internal payments-api service from server-side BFF route handlers.
- * Never exposes internal upstream hostnames or raw network errors to clients.
- */
-export async function fetchPaymentsApi(opts: ProxyOptions): Promise<Response> {
-  const { apiBaseUrl } = getServiceInfo();
-  const url = `${apiBaseUrl}${opts.path}`;
+async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Response> {
+  const url = `${baseUrl}${opts.path}`;
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
@@ -169,6 +191,21 @@ export async function fetchPaymentsApi(opts: ProxyOptions): Promise<Response> {
   });
 }
 
+/** Calls the internal payments-api service from server-side BFF route handlers. */
+export async function fetchPaymentsApi(opts: ProxyOptions): Promise<Response> {
+  return fetchService(getServiceInfo().apiBaseUrl, opts);
+}
+
+/** Calls the internal bank-simulator service from server-side BFF route handlers. */
+export async function fetchBankSimulatorApi(opts: ProxyOptions): Promise<Response> {
+  return fetchService(getServiceInfo().bankSimulatorUrl, opts);
+}
+
+/** Calls the internal reconciliation service from server-side BFF route handlers. */
+export async function fetchReconApi(opts: ProxyOptions): Promise<Response> {
+  return fetchService(getServiceInfo().reconApiUrl, opts);
+}
+
 function isJsonMediaType(raw: string | null): boolean {
   if (!raw) {
     return false;
@@ -178,9 +215,8 @@ function isJsonMediaType(raw: string | null): boolean {
 }
 
 /**
- * Copies a bounded JSON or Problem+JSON response from payments-api into a clean
- * Next.js Response with no-store caching and allow-listed headers.
- * Rejects unexpected redirects (3xx), oversized payloads, or non-JSON gateway pages.
+ * Copies a bounded JSON or Problem+JSON response from an internal service into a
+ * clean Next.js Response with no-store caching and allow-listed headers.
  */
 export async function relayJsonResponse(
   upstream: Response,
@@ -189,7 +225,7 @@ export async function relayJsonResponse(
 ): Promise<Response> {
   if (upstream.status >= 300 && upstream.status < 400) {
     await upstream.body?.cancel();
-    return problemResponse(502, "upstream_invalid_response", "unexpected redirect from payments-api");
+    return problemResponse(502, "upstream_invalid_response", "unexpected redirect from upstream");
   }
 
   const rawContentType = upstream.headers.get("content-type");
@@ -198,7 +234,7 @@ export async function relayJsonResponse(
     return problemResponse(
       502,
       "upstream_invalid_response",
-      "payments-api returned a non-JSON response",
+      "upstream service returned a non-JSON response",
     );
   }
 
@@ -207,7 +243,7 @@ export async function relayJsonResponse(
     return problemResponse(
       502,
       "upstream_invalid_response",
-      "payments-api response exceeded maximum allowed size",
+      "upstream response exceeded maximum allowed size",
     );
   }
 
@@ -228,9 +264,9 @@ export async function relayJsonResponse(
   });
 }
 
-export function mapUpstreamFailure(err: unknown): Response {
+export function mapUpstreamFailure(err: unknown, serviceLabel = "payments-api"): Response {
   if (err instanceof DOMException && err.name === "TimeoutError") {
-    return problemResponse(504, "upstream_timeout", "payments-api did not respond in time");
+    return problemResponse(504, "upstream_timeout", `${serviceLabel} did not respond in time`);
   }
-  return problemResponse(502, "upstream_unavailable", "payments-api is temporarily unreachable");
+  return problemResponse(502, "upstream_unavailable", `${serviceLabel} is temporarily unreachable`);
 }

@@ -66,6 +66,8 @@ jobs:
               - 'scripts/smoke.sh'
               - 'services/**/Dockerfile'
               - 'services/**/.dockerignore'
+              - 'services/console/e2e/**'
+              - 'services/console/playwright.config.ts'
 
   go:
     name: Go (payments)
@@ -199,6 +201,20 @@ jobs:
         run: make up-ci
       - name: Smoke test
         run: make smoke
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/console/package-lock.json
+      - name: Install Playwright Chromium
+        working-directory: services/console
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Playwright E2E smoke
+        env:
+          CONSOLE_BASE_URL: http://localhost:23000
+        run: make e2e
       - name: Service logs on failure
         if: failure()
         run: docker compose -f deploy/compose/compose.yaml --profile infra --profile apps logs --no-color --tail=200

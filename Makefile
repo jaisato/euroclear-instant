@@ -117,6 +117,10 @@ logs: ## Follow logs (S=service to filter)
 smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
 	./scripts/smoke.sh $(if $(OBS),--with-obs,)
 
+.PHONY: e2e
+e2e: ## Run Playwright E2E smoke tests against the running Console stack
+	cd $(CONSOLE) && npm run test:e2e
+
 sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
 	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
 
