@@ -1,3 +1,4 @@
+import { parseJsonSafe } from "@/lib/http";
 import {
   extractValidTraceparent,
   isValidUuid,
@@ -113,5 +114,7 @@ describe("upstream helpers", () => {
     const netRes = mapUpstreamFailure(new TypeError("fetch failed"));
     expect(netRes.status).toBe(502);
     await expect(netRes.json()).resolves.toMatchObject({ code: "upstream_unavailable" });
+
+    await expect(parseJsonSafe(new Response("<html>bad gateway</html>"))).resolves.toEqual({});
   });
 });

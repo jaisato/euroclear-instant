@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/jaisato/euroclear-instant/services/payments/internal/fraud"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
@@ -63,6 +64,7 @@ type Problem struct {
 // Dependencies holds optional runtime dependencies for NewHandler.
 type Dependencies struct {
 	Payments *payments.Service
+	Fraud    *fraud.Store
 	VoP      vopclient.Verifier
 	Checkers []health.Checker
 }
@@ -112,6 +114,7 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 			svc.WithSanctions(sanctionsDir)
 		}
 		deps.Payments = svc
+		deps.Fraud = fraud.NewStore(pool)
 		deps.Checkers = append(deps.Checkers, health.NewChecker("postgres", pool.Ping))
 	}
 
@@ -162,6 +165,11 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 		r.Post("/v1/payments", h.createPayment)
 		r.Get("/v1/payments/{id}", h.getPayment)
 		r.Get("/v1/accounts/{id}/ledger", h.getAccountLedger)
+		r.Get("/v1/audit/ledger", h.getLedgerAudit)
+	}
+	if deps.Fraud != nil {
+		fh := &fraudHandlers{store: deps.Fraud, logger: logger}
+		r.Get("/v1/fraud/alerts", fh.listAlerts)
 	}
 	return r
 }
@@ -319,6 +327,42 @@ func (h *paymentHandlers) getAccountLedger(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *paymentHandlers) getLedgerAudit(w http.ResponseWriter, r *http.Request) {
+	limit, ok := parseOptionalInt(w, r, "limit", 1, 100)
+	if !ok {
+		return
+	}
+	view, err := h.svc.GetLedgerAudit(r.Context(), limit)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+type fraudHandlers struct {
+	store  *fraud.Store
+	logger *slog.Logger
+}
+
+func (h *fraudHandlers) listAlerts(w http.ResponseWriter, r *http.Request) {
+	limit, ok := parseOptionalInt(w, r, "limit", 1, 100)
+	if !ok {
+		return
+	}
+	alerts, err := h.store.ListRecent(r.Context(), limit)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			h.logger.DebugContext(r.Context(), "fraud alerts request cancelled by client")
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "list fraud alerts failed", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal_error", "an unexpected error occurred")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
 }
 
 func (h *paymentHandlers) writeError(ctx context.Context, w http.ResponseWriter, err error) {

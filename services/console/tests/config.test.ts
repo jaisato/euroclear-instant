@@ -7,21 +7,27 @@ describe("getServiceInfo", () => {
       version: "dev",
       environment: "local",
       apiBaseUrl: "http://localhost:8080",
+      bankSimulatorUrl: "http://localhost:28082",
+      reconApiUrl: "http://localhost:28086",
     });
   });
 
-  it("reads overrides and strips trailing slashes from the API URL", () => {
+  it("reads overrides and strips trailing slashes from upstream URLs", () => {
     expect(
       getServiceInfo({
         APP_VERSION: "1.4.0",
         APP_ENV: "production",
         PAYMENTS_API_URL: "https://euroclear-instant.jasato.com/api//",
+        BANK_SIMULATOR_URL: "http://bank-simulator:8080/",
+        RECON_API_URL: "http://reconciliation:8080///",
       }),
     ).toEqual({
       service: SERVICE_NAME,
       version: "1.4.0",
       environment: "production",
       apiBaseUrl: "https://euroclear-instant.jasato.com/api",
+      bankSimulatorUrl: "http://bank-simulator:8080",
+      reconApiUrl: "http://reconciliation:8080",
     });
   });
 

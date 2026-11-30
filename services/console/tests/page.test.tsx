@@ -1,18 +1,70 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
 import { renderToStaticMarkup } from "react-dom/server";
 import RootLayout, { metadata } from "@/app/layout";
 import HomePage from "@/app/page";
 
+const server = setupServer(
+  http.get("*/api/faults", () =>
+    HttpResponse.json({ mode: "accept", latency_ms: 0, reject_code: "AC04", failure_rate: 0, seed: 42 }),
+  ),
+  http.get("*/api/audit/ledger", () =>
+    HttpResponse.json({
+      checked_at: "2026-11-30T10:00:00Z",
+      invariants: {
+        ok: true,
+        total_postings_sum: 0,
+        unbalanced_journals: 0,
+        mismatched_account_heads: 0,
+        negative_accounts: 0,
+        mismatched_active_holds: 0,
+      },
+      accounts: [],
+      postings: [],
+      holds: [],
+      outbox: [],
+      payments: [],
+    }),
+  ),
+  http.get("*/api/fraud/alerts", () => HttpResponse.json({ alerts: [] })),
+  http.get("*/api/reconciliation/report", () =>
+    HttpResponse.json({
+      latest_run: null,
+      breaks: [],
+      liquidity: {
+        customer_available_minor: 0,
+        customer_held_minor: 0,
+        settlement_net_minor: 0,
+        active_holds_count: 0,
+        active_holds_minor: 0,
+        uncertain_payments_count: 0,
+        invariants_ok: true,
+        checked_at: "2026-11-30T10:00:00Z",
+      },
+      recent_runs: [],
+    }),
+  ),
+);
+
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
 describe("HomePage & ConsoleShell", () => {
-  it("renders product header, disclaimer, runtime metadata, and never leaks PAYMENTS_API_URL", () => {
+  it("renders product header, disclaimer, runtime metadata, and never leaks internal URLs", () => {
     vi.stubEnv("APP_ENV", "test");
     vi.stubEnv("APP_VERSION", "0.4.0");
     vi.stubEnv("PAYMENTS_API_URL", "http://secret-internal-payments-api:8080");
+    vi.stubEnv("BANK_SIMULATOR_URL", "http://secret-bank-sim:8080");
+    vi.stubEnv("RECON_API_URL", "http://secret-recon:8080");
     try {
       const element = HomePage();
       expect(element.props.info).toEqual({ environment: "test", version: "0.4.0" });
       expect("apiBaseUrl" in element.props.info).toBe(false);
+      expect("bankSimulatorUrl" in element.props.info).toBe(false);
+      expect("reconApiUrl" in element.props.info).toBe(false);
 
       const { container } = render(element);
       expect(screen.getByRole("heading", { level: 1, name: "EuroClear Instant" })).toBeInTheDocument();
@@ -21,6 +73,8 @@ describe("HomePage & ConsoleShell", () => {
       ).toBeInTheDocument();
       expect(screen.getByText(/test · v0\.4\.0/)).toBeInTheDocument();
       expect(container.innerHTML).not.toContain("secret-internal-payments-api");
+      expect(container.innerHTML).not.toContain("secret-bank-sim");
+      expect(container.innerHTML).not.toContain("secret-recon");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -34,7 +88,6 @@ describe("HomePage & ConsoleShell", () => {
     const faultsTab = screen.getByRole("tab", { name: "Fault Injection & Timeline" });
     const auditTab = screen.getByRole("tab", { name: "Ledger, Fraud & Reconciliation" });
 
-    // Edit remittance info so we can prove state survives tab switches
     const remittance = screen.getByLabelText("Remittance Information (optional)");
     await user.clear(remittance);
     await user.type(remittance, "Preserve me");

@@ -1,0 +1,29 @@
+import {
+  extractValidTraceparent,
+  fetchPaymentsApi,
+  mapUpstreamFailure,
+  parseLimitQuery,
+  relayJsonResponse,
+} from "@/lib/upstream";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request): Promise<Response> {
+  const parsed = parseLimitQuery(request, 50, 100);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
+  const traceparent = extractValidTraceparent(request);
+  try {
+    const upstream = await fetchPaymentsApi({
+      method: "GET",
+      path: `/v1/fraud/alerts?limit=${parsed.limit}`,
+      headers: traceparent ? { traceparent } : undefined,
+      signal: request.signal,
+    });
+    return await relayJsonResponse(upstream);
+  } catch (err) {
+    return mapUpstreamFailure(err, "payments-api");
+  }
+}
