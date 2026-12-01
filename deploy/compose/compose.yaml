@@ -236,7 +236,7 @@ services:
   debezium:
     <<: *restart
     profiles: [apps]
-    image: quay.io/debezium/server:3.1.1.Final
+    image: quay.io/debezium/server:3.7.1.Final
     environment:
       LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:-ledger-local}
     ports: ["${BIND_ADDR:-127.0.0.1}:${DEBEZIUM_PORT:-28084}:8080"]
@@ -331,7 +331,7 @@ services:
   otel-lgtm:
     <<: *restart
     profiles: [obs]
-    image: grafana/otel-lgtm:0.41.1
+    image: grafana/otel-lgtm:0.41.2
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
