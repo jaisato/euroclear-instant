@@ -62,3 +62,14 @@ updates:
       # (services/console/Dockerfile NODE_VERSION, CI node-version): bump them together.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /infra/tofu
+      - /infra/tofu/modules/hetzner-k3s
+      - /infra/tofu/modules/cloudflare-edge
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "build(deps)" }
+    groups:
+      tofu-providers:
+        patterns: ["*"]

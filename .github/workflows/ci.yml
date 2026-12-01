@@ -21,6 +21,8 @@ env:
   GO_TEST_COVERAGE_VERSION: v2.23.0
   GOVULNCHECK_VERSION: v1.10.0
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
+  OPENTOFU_IMAGE: ghcr.io/opentofu/opentofu:1.9.1@sha256:ea67f099effc220a2a2610dd4dd173154408b473bbebe109129f3800eedb19c6
+  TFLINT_IMAGE: ghcr.io/terraform-linters/tflint:v0.55.1@sha256:4136a6ec3d6659551f2b8f63be8bd413c8c1d842506a5597a26bf4e8bc1eac16
 
 # Actions are pinned to full commit SHAs (tags are mutable); Dependabot keeps them updated.
 jobs:
@@ -34,6 +36,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       rust: ${{ steps.filter.outputs.rust }}
       web: ${{ steps.filter.outputs.web }}
+      tofu: ${{ steps.filter.outputs.tofu }}
       compose: ${{ steps.filter.outputs.compose }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +63,9 @@ jobs:
             web:
               - *shared
               - 'services/console/**'
+            tofu:
+              - *shared
+              - 'infra/tofu/**'
             compose:
               - *shared
               - 'deploy/compose/**'
@@ -183,6 +189,39 @@ jobs:
       - name: npm audit (production deps)
         run: npm audit --omit=dev --audit-level=high
 
+  tofu:
+    name: OpenTofu (infra)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.tofu == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tofu fmt & validate
+        run: |
+          docker run --rm -v "$PWD/infra/tofu:/work:ro" -w /work \
+            "$OPENTOFU_IMAGE" fmt -check -recursive
+          docker run --rm -v "$PWD/infra/tofu:/work:ro" -w /work \
+            -e TF_DATA_DIR=/tmp/.terraform \
+            -e TF_VAR_state_passphrase="ci-validation-only-dummy-passphrase-32ch" \
+            --entrypoint /bin/sh "$OPENTOFU_IMAGE" -c \
+            'tofu init -backend=false -input=false && tofu validate'
+      - name: tflint
+        run: |
+          docker run --rm -v "$PWD/infra/tofu:/work:ro" -w /work \
+            "$TFLINT_IMAGE" --recursive
+      - name: Trivy IaC config scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infra/tofu
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
   compose-smoke:
     name: Compose smoke (infra + apps)
     needs: changes
@@ -248,7 +287,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, go, rust, web, compose-smoke, security]
+    needs: [changes, go, rust, web, tofu, compose-smoke, security]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs succeeded or were skipped

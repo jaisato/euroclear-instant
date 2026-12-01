@@ -1,0 +1,89 @@
+name: Infrastructure Plan
+
+on:
+  pull_request:
+    paths:
+      - "infra/tofu/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: infra-plan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  OPENTOFU_IMAGE: ghcr.io/opentofu/opentofu:1.9.1@sha256:ea67f099effc220a2a2610dd4dd173154408b473bbebe109129f3800eedb19c6
+
+jobs:
+  plan:
+    name: OpenTofu Plan (no apply)
+    runs-on: ubuntu-latest
+    environment: production-plan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check remote state & cloud credentials
+        id: creds
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          ADMIN_SSH_PUBLIC_KEY: ${{ secrets.ADMIN_SSH_PUBLIC_KEY }}
+          ADMIN_SSH_CIDRS: ${{ secrets.ADMIN_SSH_CIDRS }}
+          ACCESS_ALLOWED_EMAILS: ${{ secrets.ACCESS_ALLOWED_EMAILS }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_STATE_ENDPOINT: ${{ secrets.TF_STATE_ENDPOINT }}
+          TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+        run: |
+          if [[ -n "$HCLOUD_TOKEN" && -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" && -n "$CLOUDFLARE_ZONE_ID" && -n "$ADMIN_SSH_PUBLIC_KEY" && -n "$ADMIN_SSH_CIDRS" && -n "$ACCESS_ALLOWED_EMAILS" && -n "$TF_STATE_BUCKET" && -n "$TF_STATE_ENDPOINT" && -n "$TF_STATE_PASSPHRASE" && -n "$AWS_ACCESS_KEY_ID" && -n "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### OpenTofu Plan skipped"
+              echo "Cloud / remote state secrets are not yet configured in the \`production-plan\` GitHub environment."
+              echo "Static validation (\`tofu fmt\`, \`tofu validate\`, \`tflint\`, Trivy IaC) still runs in \`CI / OpenTofu (infra)\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Run tofu plan (read-only)
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+          AWS_ENDPOINT_URL_S3: ${{ secrets.TF_STATE_ENDPOINT }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_VAR_state_passphrase: ${{ secrets.TF_STATE_PASSPHRASE }}
+          TF_VAR_hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
+          TF_VAR_cloudflare_api_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_cloudflare_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_cloudflare_zone_id: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          TF_VAR_ssh_public_key: ${{ secrets.ADMIN_SSH_PUBLIC_KEY }}
+          TF_VAR_admin_ssh_cidrs: ${{ secrets.ADMIN_SSH_CIDRS }}
+          TF_VAR_access_allowed_emails: ${{ secrets.ACCESS_ALLOWED_EMAILS }}
+        run: |
+          docker run --rm -v "$PWD/infra/tofu:/work:ro" -w /work \
+            -e TF_DATA_DIR=/tmp/.terraform \
+            -e AWS_ACCESS_KEY_ID \
+            -e AWS_SECRET_ACCESS_KEY \
+            -e AWS_ENDPOINT_URL_S3 \
+            -e TF_STATE_BUCKET \
+            -e TF_VAR_state_passphrase \
+            -e TF_VAR_hcloud_token \
+            -e TF_VAR_cloudflare_api_token \
+            -e TF_VAR_cloudflare_account_id \
+            -e TF_VAR_cloudflare_zone_id \
+            -e TF_VAR_ssh_public_key \
+            -e TF_VAR_admin_ssh_cidrs \
+            -e TF_VAR_access_allowed_emails \
+            --entrypoint /bin/sh "$OPENTOFU_IMAGE" -c \
+            'tofu init -input=false -backend-config="bucket=$TF_STATE_BUCKET" && tofu plan -input=false -no-color -lock=false'
