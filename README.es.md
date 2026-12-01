@@ -28,8 +28,8 @@ con consistencia contable estricta, idempotencia, tolerancia a fallos y latencia
 | `services/payments` | Go | API de pagos, workers de Temporal, ledger de doble entrada, ISO 20022, banco simulado, consumidores de fraude y reconciliación |
 | `services/vop` | Rust (axum/tokio) | Motor de coincidencia de nombres EPC VoP y cribado previo de sanciones |
 | `services/console` | Next.js + TypeScript | Simulador de transferencias, inyector de fallos bancarios y visor de auditoría del ledger |
-| `deploy/` | Docker Compose, Helm _(planificado)_ | Entorno local (WSL2) y charts de producción para k3s |
-| `infra/` _(planificado)_ | OpenTofu | Servidor Hetzner, Cloudflare Tunnel, DNS y Access |
+| `deploy/` | Docker Compose, Helm, k3s | Entorno local (WSL2), chart Helm umbrella y manifiestos de plataforma (CNPG, Debezium, Temporal, Cloudflare) |
+| `infra/` | OpenTofu | Servidor Hetzner CCX33 k3s, firewall, Cloudflare Tunnel, DNS, WAF y Access |
 
 ## Inicio rápido
 
@@ -53,9 +53,10 @@ Se construye por fases, con cada feature en su propia rama y pull request:
 | 2 | VoP (Rust) y cribado de sanciones | ✅ Completada |
 | 3 | Temporal, outbox/CDC, fraude y reconciliación | ✅ Completada |
 | 4 | Consola | ✅ Completada |
-| 5 | Plataforma de producción (Hetzner + k3s + Cloudflare) | ⏳ |
+| 5 | Plataforma de producción (Hetzner + k3s + Cloudflare) | ✅ Completada |
 | 6 | Observabilidad, carga y evidencias de caos | ⏳ |
 | 7 | ADRs, diagramas C4 y resultados medidos | ⏳ |
 
-Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el flujo de trabajo y las puertas de calidad, y
-[docs/adr](docs/adr/README.md) para las decisiones de arquitectura.
+Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el flujo de trabajo y las puertas de calidad,
+[docs/adr](docs/adr/README.md) para las decisiones de arquitectura y
+[docs/runbooks](docs/runbooks/README.md) para los runbooks de operación y recuperación.

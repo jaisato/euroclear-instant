@@ -27,8 +27,8 @@ strict accounting consistency, idempotency, fault tolerance and predictable late
 | `services/payments` | Go | Payments API, Temporal workers, double-entry ledger, ISO 20022, bank simulator, fraud & reconciliation consumers |
 | `services/vop` | Rust (axum/tokio) | EPC VoP name-matching engine and sanctions pre-screening |
 | `services/console` | Next.js + TypeScript | Transfer simulator, bank fault injector, ledger audit viewer |
-| `deploy/` | Docker Compose, Helm _(planned)_ | Local environment (WSL2) and k3s production charts |
-| `infra/` _(planned)_ | OpenTofu | Hetzner server, Cloudflare Tunnel, DNS and Access |
+| `deploy/` | Docker Compose, Helm, k3s | Local environment (WSL2), umbrella Helm chart, CNPG/Debezium/Temporal/Cloudflare platform manifests |
+| `infra/` | OpenTofu | Hetzner CCX33 k3s node, firewall, Cloudflare Tunnel, DNS, WAF and Access |
 
 ## Quick start
 
@@ -53,9 +53,10 @@ Built in phases, each feature in its own branch and pull request:
 | 2 | VoP (Rust) and sanctions pre-screening | ✅ Done |
 | 3 | Temporal, outbox/CDC, fraud and reconciliation | ✅ Done |
 | 4 | Console | ✅ Done |
-| 5 | Production platform (Hetzner + k3s + Cloudflare) | ⏳ |
+| 5 | Production platform (Hetzner + k3s + Cloudflare) | ✅ Done |
 | 6 | Observability, load and chaos evidence | ⏳ |
 | 7 | ADRs, C4 diagrams and measured results | ⏳ |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and quality gates and
-[docs/adr](docs/adr/README.md) for architecture decisions.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and quality gates,
+[docs/adr](docs/adr/README.md) for architecture decisions, and
+[docs/runbooks](docs/runbooks/README.md) for production operations & recovery runbooks.

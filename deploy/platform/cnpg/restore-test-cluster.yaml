@@ -1,0 +1,47 @@
+# Ephemeral CloudNativePG recovery Cluster used by `scripts/verify-restore.sh`
+# to verify backups and Point-In-Time Recovery (PITR) from Hetzner Object Storage
+# without touching the live `euroclear-pg` cluster.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: euroclear-pg-restore-test
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: database-restore-test
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.8
+
+  bootstrap:
+    recovery:
+      source: euroclear-pg-backup
+      # Optional: uncomment or patch via `scripts/verify-restore.sh --target-time`
+      # recoveryTarget:
+      #   targetTime: "2026-01-01 00:00:00.00000+00"
+
+  externalClusters:
+    - name: euroclear-pg-backup
+      barmanObjectStore:
+        serverName: euroclear-pg
+        destinationPath: "s3://euroclear-instant-backups/cnpg"
+        endpointURL: "https://fsn1.your-objectstorage.com"
+        s3Credentials:
+          accessKeyId:
+            name: cnpg-s3-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: cnpg-s3-creds
+            key: ACCESS_SECRET_KEY
+
+  storage:
+    size: 20Gi
+    storageClass: local-path
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
