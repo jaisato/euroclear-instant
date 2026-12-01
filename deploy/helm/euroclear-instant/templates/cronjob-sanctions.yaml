@@ -1,0 +1,75 @@
+{{- if .Values.sanctionsScreener.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-sanctions-screener
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+    app.kubernetes.io/name: sanctions-screener
+    app.kubernetes.io/component: sanctions-screener
+spec:
+  schedule: {{ .Values.sanctionsScreener.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: {{ .Values.sanctionsScreener.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.sanctionsScreener.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ .Values.sanctionsScreener.activeDeadlineSeconds }}
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "euroclear-instant.labels" . | nindent 12 }}
+            app.kubernetes.io/name: sanctions-screener
+            app.kubernetes.io/component: sanctions-screener
+            app.kubernetes.io/instance: {{ .Release.Name }}
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "euroclear-instant.serviceAccountName" . }}
+          automountServiceAccountToken: false
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: {{ .Values.podSecurityContext.runAsNonRoot }}
+            runAsUser: {{ .Values.sanctionsScreener.runAsUser }}
+            runAsGroup: {{ .Values.sanctionsScreener.runAsGroup }}
+            fsGroup: {{ .Values.sanctionsScreener.runAsGroup }}
+            seccompProfile:
+              type: {{ .Values.podSecurityContext.seccompProfile.type }}
+          containers:
+            - name: sanctions-screener
+              image: "{{ .Values.global.imageRegistry }}/{{ .Values.sanctionsScreener.image }}:{{ .Values.global.imageTag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+              command:
+                {{- toYaml .Values.sanctionsScreener.command | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              env:
+                - name: RUST_LOG
+                  value: {{ .Values.global.logLevel | quote }}
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.global.existingSecret }}
+                      key: DATABASE_URL
+                - name: REDIS_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.global.existingSecret }}
+                      key: REDIS_URL
+                {{- range $env := .Values.sanctionsScreener.extraEnv }}
+                - name: {{ $env.name }}
+                  value: {{ tpl $env.value $ | quote }}
+                {{- end }}
+              resources:
+                {{- toYaml .Values.sanctionsScreener.resources | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+{{- end }}

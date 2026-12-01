@@ -1,0 +1,51 @@
+# Upstream chart: oci://registry-1.docker.io/bitnamicharts/redis
+# Install:
+#   helm upgrade --install redis oci://registry-1.docker.io/bitnamicharts/redis \
+#     -n data -f deploy/platform/redis/values.yaml
+architecture: standalone
+
+auth:
+  enabled: true
+  existingSecret: redis-auth
+  existingSecretPasswordKey: redis-password
+
+master:
+  persistence:
+    enabled: true
+    storageClass: local-path
+    size: 4Gi
+  extraFlags:
+    - --appendonly yes
+    - --appendfsync everysec
+    - --maxmemory 768mb
+    - --maxmemory-policy noeviction
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  podSecurityContext:
+    enabled: true
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    enabled: true
+    runAsUser: 1001
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+
+metrics:
+  enabled: true
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

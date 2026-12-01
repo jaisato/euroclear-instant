@@ -1,0 +1,262 @@
+global:
+  environment: production
+  imageRegistry: ghcr.io/jaisato/euroclear-instant
+  imageTag: "0.4.0"
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+  existingSecret: euroclear-instant-secrets
+  logLevel: info
+  temporalAddress: "passthrough:///temporal-frontend.data.svc.cluster.local:7233"
+  temporalNamespace: payments
+  kafkaBrokers: "redpanda.data.svc.cluster.local:9092"
+  otelExporterEndpoint: "http://otel-collector.observability.svc.cluster.local:4318"
+
+serviceAccount:
+  create: true
+  name: ""
+  automountServiceAccountToken: false
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Single-node k3s default: HPA and PDB disabled (enable when scaling >1 replica across nodes).
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  enabled: false
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  dataNamespace: data
+  traefikNamespace: traefik
+  observabilityNamespace: observability
+  sanctionsEgress:
+    enabled: false
+
+ingress:
+  enabled: true
+  className: traefik
+  host: euroclear-instant.jasato.com
+  annotations: {}
+  traefikMiddleware:
+    enabled: true
+    rateLimitAverage: 30
+    rateLimitBurst: 60
+
+services:
+  payments-api:
+    enabled: true
+    replicaCount: 1
+    image: payments-api
+    port: 8080
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: true
+    needsRedis: true
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8080"
+      - name: VOP_SERVICE_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-vop-service:8081"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  payments-worker:
+    enabled: true
+    replicaCount: 1
+    image: payments-worker
+    port: 8080
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: true
+    needsRedis: false
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8080"
+      - name: TEMPORAL_ADDRESS
+        value: "{{ .Values.global.temporalAddress }}"
+      - name: TEMPORAL_NAMESPACE
+        value: "{{ .Values.global.temporalNamespace }}"
+      - name: BANK_SIMULATOR_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-bank-simulator:8080"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+
+  bank-simulator:
+    enabled: true
+    replicaCount: 1
+    # bank-simulator holds fault policies and settled transfer state in memory,
+    # and intentionally refuses APP_ENV=production.
+    environment: demo
+    autoscaling: false
+    image: bank-simulator
+    port: 8080
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: false
+    needsRedis: false
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8080"
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+  fraud-detector:
+    enabled: true
+    replicaCount: 1
+    image: fraud-detector
+    port: 8080
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: true
+    needsRedis: true
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8080"
+      - name: KAFKA_BROKERS
+        value: "{{ .Values.global.kafkaBrokers }}"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
+
+  reconciliation:
+    enabled: true
+    replicaCount: 1
+    image: reconciliation
+    port: 8080
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: true
+    needsRedis: false
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8080"
+      - name: BANK_SIMULATOR_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-bank-simulator:8080"
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+  vop-service:
+    enabled: true
+    replicaCount: 1
+    image: vop-service
+    port: 8081
+    runAsUser: 65532
+    runAsGroup: 65532
+    livenessPath: /livez
+    readinessPath: /readyz
+    needsDatabase: false
+    needsRedis: false
+    extraEnv:
+      - name: HTTP_ADDR
+        value: ":8081"
+      - name: RUST_LOG
+        value: "{{ .Values.global.logLevel }}"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 64Mi
+      limits:
+        cpu: 1000m
+        memory: 256Mi
+
+  console:
+    enabled: true
+    replicaCount: 1
+    image: console
+    port: 3000
+    runAsUser: 1000
+    runAsGroup: 1000
+    livenessPath: /api/livez
+    readinessPath: /api/livez
+    needsDatabase: false
+    needsRedis: false
+    extraEnv:
+      - name: PAYMENTS_API_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-payments-api:8080"
+      - name: BANK_SIMULATOR_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-bank-simulator:8080"
+      - name: RECON_API_URL
+        value: "http://{{ include \"euroclear-instant.fullname\" . }}-reconciliation:8080"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 192Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+    extraVolumeMounts:
+      - name: next-cache
+        mountPath: /app/.next/cache
+    extraVolumes:
+      - name: next-cache
+        emptyDir:
+          sizeLimit: 64Mi
+
+sanctionsScreener:
+  enabled: true
+  schedule: "0 4 * * *"
+  image: vop-service
+  command:
+    - /app/sanctions-screener
+  runAsUser: 65532
+  runAsGroup: 65532
+  activeDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

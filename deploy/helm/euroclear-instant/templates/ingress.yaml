@@ -1,0 +1,47 @@
+{{- if .Values.ingress.enabled }}
+{{- if .Values.ingress.traefikMiddleware.enabled }}
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-ratelimit
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+spec:
+  rateLimit:
+    average: {{ .Values.ingress.traefikMiddleware.rateLimitAverage }}
+    burst: {{ .Values.ingress.traefikMiddleware.rateLimitBurst }}
+    period: 1s
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-console
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingress
+  {{- if or .Values.ingress.annotations .Values.ingress.traefikMiddleware.enabled }}
+  annotations:
+    {{- if and .Values.ingress.traefikMiddleware.enabled (not (hasKey (.Values.ingress.annotations | default dict) "traefik.ingress.kubernetes.io/router.middlewares")) }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-ratelimit@kubernetescrd" .Release.Namespace (include "euroclear-instant.fullname" .) | quote }}
+    {{- end }}
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "euroclear-instant.fullname" . }}-console
+                port:
+                  name: http
+{{- end }}

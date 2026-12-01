@@ -1,0 +1,122 @@
+{{- $root := . -}}
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+{{- $hpaActive := and $root.Values.autoscaling.enabled (ne (toString ($svc.autoscaling | default true)) "false") }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "euroclear-instant.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "euroclear-instant.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  {{- if not $hpaActive }}
+  replicas: {{ if hasKey $svc "replicaCount" }}{{ $svc.replicaCount }}{{ else }}1{{ end }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "euroclear-instant.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/component: {{ $name }}
+        app.kubernetes.io/instance: {{ $root.Release.Name }}
+    spec:
+      serviceAccountName: {{ include "euroclear-instant.serviceAccountName" $root }}
+      automountServiceAccountToken: false
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: {{ $root.Values.podSecurityContext.runAsNonRoot }}
+        runAsUser: {{ $svc.runAsUser | default 65532 }}
+        runAsGroup: {{ $svc.runAsGroup | default 65532 }}
+        fsGroup: {{ $svc.runAsGroup | default 65532 }}
+        seccompProfile:
+          type: {{ $root.Values.podSecurityContext.seccompProfile.type }}
+      containers:
+        - name: {{ $name }}
+          image: "{{ $root.Values.global.imageRegistry }}/{{ $svc.image }}:{{ $root.Values.global.imageTag | default $root.Chart.AppVersion }}"
+          imagePullPolicy: {{ $root.Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml $root.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          env:
+            - name: APP_ENV
+              value: {{ $svc.environment | default $root.Values.global.environment | quote }}
+            - name: APP_VERSION
+              value: {{ $root.Values.global.imageTag | default $root.Chart.AppVersion | quote }}
+            - name: LOG_LEVEL
+              value: {{ $root.Values.global.logLevel | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ $root.Values.global.otelExporterEndpoint | quote }}
+            {{- if $svc.needsDatabase }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.global.existingSecret }}
+                  key: DATABASE_URL
+            {{- end }}
+            {{- if $svc.needsRedis }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.global.existingSecret }}
+                  key: REDIS_URL
+            {{- end }}
+            {{- range $env := $svc.extraEnv }}
+            - name: {{ $env.name }}
+              value: {{ tpl $env.value $root | quote }}
+            {{- end }}
+          {{- if $svc.needsDatabase }}
+          startupProbe:
+            httpGet:
+              path: {{ $svc.livenessPath }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ $svc.livenessPath }}
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: {{ $svc.readinessPath }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- with $svc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- with $svc.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}
+{{- end }}

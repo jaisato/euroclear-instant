@@ -1,0 +1,9 @@
+misconfigurations:
+  - id: KSV-0056
+    paths:
+      - deploy/platform/rbac/ci-deployer-rbac.yaml
+      - platform/rbac/ci-deployer-rbac.yaml
+    statement: >-
+      ci-deployer is a namespace-scoped Role (euroclear only, no ClusterRole) used
+      by GitHub Actions to run `helm upgrade --install` for the euroclear-instant
+      umbrella chart, which owns the namespace Services, Ingress, and NetworkPolicies.

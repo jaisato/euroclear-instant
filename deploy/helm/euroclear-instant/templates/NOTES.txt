@@ -1,0 +1,7 @@
+EuroClear Instant has been deployed to namespace {{ .Release.Namespace }}.
+
+Console URL:
+  https://{{ .Values.ingress.host }}
+
+Verify rollout status:
+  kubectl -n {{ .Release.Namespace }} get pods,svc,ingress,cronjob

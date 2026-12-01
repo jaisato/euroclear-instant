@@ -1,0 +1,81 @@
+# Upstream chart: temporal/temporal >= 1.0 (https://go.temporal.io/helm-charts)
+# Install:
+#   helm upgrade --install temporal temporal/temporal --version 1.0.0 \
+#     -n data -f deploy/platform/temporal/values.yaml --wait
+# Requires secret `euroclear-pg-app` in namespace `data` with key `password`.
+server:
+  replicaCount: 1
+  config:
+    persistence:
+      defaultStore: default
+      visibilityStore: visibility
+      datastores:
+        default:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal
+            connectAddr: "euroclear-pg-rw.data.svc.cluster.local:5432"
+            connectProtocol: tcp
+            user: ledger
+            existingSecret: euroclear-pg-app
+            secretKey: password
+            maxConns: 20
+            maxIdleConns: 10
+            manageSchema: true
+            tls:
+              enabled: true
+              enableHostVerification: false
+        visibility:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal_visibility
+            connectAddr: "euroclear-pg-rw.data.svc.cluster.local:5432"
+            connectProtocol: tcp
+            user: ledger
+            existingSecret: euroclear-pg-app
+            secretKey: password
+            maxConns: 10
+            maxIdleConns: 5
+            manageSchema: true
+            tls:
+              enabled: true
+              enableHostVerification: false
+    namespaces:
+      create: true
+      namespace:
+        - name: payments
+          retention: 72h
+
+  frontend:
+    replicaCount: 1
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 500m, memory: 512Mi }
+  history:
+    replicaCount: 1
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { cpu: 1000m, memory: 1Gi }
+  matching:
+    replicaCount: 1
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: 500m, memory: 512Mi }
+  worker:
+    replicaCount: 1
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 250m, memory: 256Mi }
+
+admintools:
+  enabled: false
+
+web:
+  enabled: true
+  replicaCount: 1
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 250m, memory: 256Mi }
+  service:
+    type: ClusterIP
+    port: 8080

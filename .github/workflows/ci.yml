@@ -23,6 +23,8 @@ env:
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.0@sha256:691af3c7c5a48b16f187ce3446d5f194838f91238f27270ed36eef6359a574d9
   OPENTOFU_IMAGE: ghcr.io/opentofu/opentofu:1.9.1@sha256:ea67f099effc220a2a2610dd4dd173154408b473bbebe109129f3800eedb19c6
   TFLINT_IMAGE: ghcr.io/terraform-linters/tflint:v0.55.1@sha256:4136a6ec3d6659551f2b8f63be8bd413c8c1d842506a5597a26bf4e8bc1eac16
+  HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.6.7-alpine@sha256:824e0c248809e4b2da2a768b16b107cf17ada88a89ec6aa6050e566ba93ebbc6
 
 # Actions are pinned to full commit SHAs (tags are mutable); Dependabot keeps them updated.
 jobs:
@@ -37,6 +39,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       web: ${{ steps.filter.outputs.web }}
       tofu: ${{ steps.filter.outputs.tofu }}
+      helm: ${{ steps.filter.outputs.helm }}
       compose: ${{ steps.filter.outputs.compose }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,6 +69,12 @@ jobs:
             tofu:
               - *shared
               - 'infra/tofu/**'
+            helm:
+              - *shared
+              - 'deploy/helm/**'
+              - 'deploy/platform/**'
+              - '.sops.yaml'
+              - '.trivyignore.yaml'
             compose:
               - *shared
               - 'deploy/compose/**'
@@ -222,6 +231,89 @@ jobs:
           severity: CRITICAL,HIGH
           exit-code: "1"
 
+  helm:
+    name: Helm & Kubernetes manifests
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.helm == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Helm lint & kubeconform validation
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            lint --strict /deploy/helm/euroclear-instant
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            lint --strict /deploy/helm/euroclear-instant -f /deploy/helm/euroclear-instant/values-prod.yaml
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            lint --strict /deploy/helm/euroclear-instant -f /deploy/helm/euroclear-instant/values-local-k3d.yaml
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            template euroclear-instant /deploy/helm/euroclear-instant -n euroclear \
+            -f /deploy/helm/euroclear-instant/values-prod.yaml \
+            | docker run --rm -i "$KUBECONFORM_IMAGE" \
+              -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            template euroclear-instant /deploy/helm/euroclear-instant -n euroclear \
+            -f /deploy/helm/euroclear-instant/values-local-k3d.yaml \
+            --set autoscaling.enabled=true --set pdb.enabled=true \
+            | docker run --rm -i "$KUBECONFORM_IMAGE" \
+              -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
+          docker run --rm -v "$PWD/deploy/platform:/platform:ro" "$KUBECONFORM_IMAGE" \
+            -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
+            /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml
+      - name: Trivy Kubernetes config scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: deploy
+          trivyignores: .trivyignore.yaml
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+      - name: Spin up ephemeral kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          node_image: kindest/node:v1.32.3
+      - name: Server-side admission & Helm install test (PSA restricted)
+        run: |
+          set -euo pipefail
+          kubectl apply -f deploy/platform/namespaces.yaml
+          kubectl apply -f deploy/platform/rbac/ci-deployer-rbac.yaml
+          kubectl apply -f deploy/platform/cloudflared/deployment.yaml
+          kubectl apply -f deploy/platform/debezium/deployment.yaml
+          kubectl apply -f deploy/platform/traefik/ops-ingresses.yaml
+          kubectl create secret generic euroclear-instant-secrets \
+            -n euroclear \
+            --from-literal=DATABASE_URL='postgres://ledger:ci-dummy@localhost:5432/ledger?sslmode=disable' \
+            --from-literal=REDIS_URL='redis://localhost:6379/0'
+          helm install euroclear-instant deploy/helm/euroclear-instant \
+            -n euroclear \
+            -f deploy/helm/euroclear-instant/values-prod.yaml \
+            --set ingress.traefikMiddleware.enabled=false
+          # Trigger a one-off CronJob execution so sanctions-screener's PodSpec is also admitted under PSA restricted.
+          kubectl create job --from=cronjob/euroclear-instant-sanctions-screener psa-check -n euroclear
+          # Wait until kube-controller-manager has created pods for all 7 Deployments + 1 Job (8 pods in euroclear)
+          # and both cloudflared replicas (2 pods in cloudflare) to eliminate async admission race conditions.
+          for i in $(seq 1 30); do
+            ec_pods=$(kubectl get pods -n euroclear --no-headers 2>/dev/null | wc -l)
+            cf_pods=$(kubectl get pods -n cloudflare --no-headers 2>/dev/null | wc -l)
+            if [ "$ec_pods" -ge 8 ] && [ "$cf_pods" -ge 2 ]; then
+              break
+            fi
+            sleep 1
+          done
+          kubectl get deployments,services,cronjobs,jobs,pods,networkpolicies,ingresses -n euroclear
+          kubectl get deployments,pods,pdb,networkpolicies -n cloudflare
+          test "$(kubectl get pods -n euroclear --no-headers | wc -l)" -ge 8
+          test "$(kubectl get pods -n cloudflare --no-headers | wc -l)" -ge 2
+          # Verify zero Pod Security Admission violations occurred when scheduling pods.
+          ! kubectl get events -n euroclear -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
+          ! kubectl get events -n cloudflare -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
+
   compose-smoke:
     name: Compose smoke (infra + apps)
     needs: changes
@@ -279,6 +371,7 @@ jobs:
         with:
           scan-type: fs
           scan-ref: .
+          trivyignores: .trivyignore.yaml
           scanners: vuln,secret,misconfig
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -287,7 +380,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, go, rust, web, tofu, compose-smoke, security]
+    needs: [changes, go, rust, web, tofu, helm, compose-smoke, security]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs succeeded or were skipped

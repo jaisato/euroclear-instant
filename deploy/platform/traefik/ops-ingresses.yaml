@@ -1,0 +1,74 @@
+# Internal Ingress routes for ops UIs.
+# Access to these hostnames is enforced at Cloudflare Edge via Cloudflare Access email policies
+# provisioned in `infra/tofu/modules/cloudflare-edge`.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: grafana-ops
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: ops-ingress
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: euroclear-instant-grafana.jasato.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: grafana
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: temporal-ops
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: ops-ingress
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: euroclear-instant-temporal.jasato.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: temporal-web
+                port:
+                  number: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: redpanda-ops
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: ops-ingress
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: euroclear-instant-redpanda.jasato.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: redpanda-console
+                port:
+                  number: 8080

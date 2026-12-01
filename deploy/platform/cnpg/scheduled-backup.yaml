@@ -1,0 +1,18 @@
+# Daily CloudNativePG base backup to Hetzner Object Storage (S3).
+# Works together with continuous WAL archiving in `deploy/platform/cnpg/cluster.yaml`
+# to provide 30-day Point-In-Time Recovery (PITR).
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: euroclear-pg-daily
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: database-backup
+spec:
+  # CNPG uses 6-field Robfig cron (sec min hour dom month dow): 02:00 UTC daily.
+  schedule: "0 0 2 * * *"
+  immediate: true
+  backupOwnerReference: self
+  cluster:
+    name: euroclear-pg

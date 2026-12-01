@@ -1,0 +1,59 @@
+# Upstream chart: redpanda/redpanda (https://charts.redpanda.com)
+# Install:
+#   helm upgrade --install redpanda redpanda/redpanda \
+#     -n data -f deploy/platform/redpanda/values.yaml
+statefulset:
+  replicas: 1
+
+resources:
+  cpu:
+    cores: 1
+  memory:
+    container:
+      min: 1Gi
+      max: 3Gi
+
+storage:
+  persistentVolume:
+    enabled: true
+    size: 20Gi
+    storageClass: local-path
+
+tls:
+  enabled: false
+
+external:
+  enabled: false
+
+listeners:
+  kafka:
+    port: 9092
+  admin:
+    port: 9644
+
+config:
+  cluster:
+    default_topic_replications: 1
+    auto_create_topics_enabled: true
+    enable_transactions: true
+    enable_idempotence: true
+
+console:
+  enabled: true
+  deployment:
+    replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  service:
+    type: ClusterIP
+    port: 8080
+
+# Prometheus Operator ServiceMonitor CRDs are not installed during base bootstrap;
+# Phase 6 scrapes metrics via OTel Collector.
+monitoring:
+  enabled: false
