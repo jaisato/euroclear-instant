@@ -1,0 +1,185 @@
+# Debezium Server 3.7.1.Final streaming `public.outbox` from CNPG PostgreSQL to Redpanda.
+# Requires secret `euroclear-pg-app` in namespace `data` with key `password`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: debezium-config
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/name: debezium
+data:
+  application.properties: |
+    debezium.sink.type=kafka
+    debezium.sink.kafka.producer.bootstrap.servers=redpanda.data.svc.cluster.local:9092
+    debezium.sink.kafka.producer.key.serializer=org.apache.kafka.common.serialization.StringSerializer
+    debezium.sink.kafka.producer.value.serializer=org.apache.kafka.common.serialization.StringSerializer
+    debezium.sink.kafka.producer.acks=all
+    debezium.sink.kafka.producer.enable.idempotence=true
+
+    debezium.source.connector.class=io.debezium.connector.postgresql.PostgresConnector
+    debezium.source.offset.storage.file.filename=/debezium/data/offsets.dat
+    debezium.source.offset.flush.interval.ms=1000
+    debezium.source.database.hostname=euroclear-pg-rw.data.svc.cluster.local
+    debezium.source.database.port=5432
+    debezium.source.database.user=ledger
+    debezium.source.database.password=${LEDGER_DB_PASSWORD}
+    debezium.source.database.dbname=ledger
+    debezium.source.database.sslmode=require
+    debezium.source.topic.prefix=euroclear
+    debezium.source.plugin.name=pgoutput
+    debezium.source.slot.name=dbz_outbox_slot
+    debezium.source.publication.name=dbz_outbox_pub
+    debezium.source.publication.autocreate.mode=filtered
+    debezium.source.table.include.list=public.outbox
+    debezium.source.tombstones.on.delete=false
+    debezium.source.snapshot.mode=initial
+    debezium.source.heartbeat.interval.ms=10000
+    debezium.source.extended.headers.enabled=false
+
+    debezium.transforms=outbox
+    debezium.transforms.outbox.type=io.debezium.transforms.outbox.EventRouter
+    debezium.transforms.outbox.table.field.event.id=id
+    debezium.transforms.outbox.table.field.event.key=aggregate_id
+    debezium.transforms.outbox.table.field.event.payload=payload
+    debezium.transforms.outbox.table.expand.json.payload=true
+    debezium.transforms.outbox.route.by.field=aggregate_type
+    debezium.transforms.outbox.route.topic.replacement=payments.events.v1
+    debezium.transforms.outbox.table.fields.additional.placement=event_type:header:eventType,aggregate_type:header:aggregateType,trace_parent:header:traceparent
+
+    debezium.format.key=simplestring
+    debezium.format.value=json
+    debezium.format.value.schemas.enable=false
+    debezium.format.header=json
+    debezium.format.header.schemas.enable=false
+
+    quarkus.http.port=8080
+    quarkus.log.level=INFO
+    quarkus.log.console.json.enabled=true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: debezium-offsets
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/name: debezium
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: debezium
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/name: debezium
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: debezium
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: euroclear-instant
+        app.kubernetes.io/name: debezium
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+        fsGroup: 185
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: debezium
+          image: quay.io/debezium/server:3.7.1.Final
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: LEDGER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: euroclear-pg-app
+                  key: password
+            # Preserve the W3C traceparent header written into public.outbox.
+            - name: OTEL_ENABLED
+              value: "false"
+            - name: JAVA_OPTS
+              value: "-Xms256m -Xmx512m"
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /debezium/config/application.properties
+              subPath: application.properties
+              readOnly: true
+            - name: offsets
+              mountPath: /debezium/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: debezium-config
+        - name: offsets
+          persistentVolumeClaim:
+            claimName: debezium-offsets
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: debezium
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/name: debezium
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: debezium
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

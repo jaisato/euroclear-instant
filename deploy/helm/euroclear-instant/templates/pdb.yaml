@@ -1,0 +1,21 @@
+{{- if .Values.pdb.enabled }}
+{{- $root := . -}}
+{{- range $name, $svc := .Values.services }}
+{{- if and $svc.enabled (gt (int ($svc.replicaCount | default 1)) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "euroclear-instant.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "euroclear-instant.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  minAvailable: {{ $root.Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+{{- end }}
+{{- end }}
+{{- end }}

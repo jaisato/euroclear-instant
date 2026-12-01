@@ -1,0 +1,31 @@
+# Local k3d parity values (Docker Engine on WSL2).
+global:
+  environment: local-k3d
+  imageRegistry: euroclear-instant
+  imageTag: local
+  imagePullPolicy: Never
+  existingSecret: euroclear-instant-secrets
+
+ingress:
+  enabled: true
+  className: traefik
+  host: euroclear-instant.localhost
+  traefikMiddleware:
+    enabled: false
+
+networkPolicy:
+  enabled: false
+
+services:
+  payments-api:
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+  payments-worker:
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+  console:
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 384Mi }

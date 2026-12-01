@@ -14,6 +14,8 @@ GOVULNCHECK_VERSION      := v1.10.0
 GITLEAKS_VERSION         := v8.30.0
 OPENTOFU_VERSION         := 1.9.1
 TFLINT_VERSION           := v0.55.1
+HELM_VERSION             := 3.17.3
+KUBECONFORM_VERSION      := v0.6.7-alpine
 
 ##@ General
 .PHONY: help
@@ -30,8 +32,8 @@ setup: ## Install console dependencies and pre-commit hooks
 	fi
 
 ##@ Quality
-.PHONY: lint lint-go lint-rust lint-web lint-infra
-lint: lint-go lint-rust lint-web lint-infra ## Lint every component
+.PHONY: lint lint-go lint-rust lint-web lint-infra lint-helm
+lint: lint-go lint-rust lint-web lint-infra lint-helm ## Lint every component
 
 lint-go: ## gofmt + golangci-lint (payments)
 	@cd $(PAYMENTS) && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
@@ -60,6 +62,22 @@ lint-infra: ## tofu fmt/validate + tflint (infra/tofu)
 	  'tofu init -backend=false -input=false && tofu validate'
 	docker run --rm -v "$(CURDIR)/infra/tofu:/work:ro" -w /work \
 	  ghcr.io/terraform-linters/tflint:$(TFLINT_VERSION) --recursive
+
+lint-helm: ## helm lint + template + kubeconform (deploy/helm & deploy/platform)
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" alpine/helm:$(HELM_VERSION) \
+	  lint --strict /deploy/helm/euroclear-instant
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" alpine/helm:$(HELM_VERSION) \
+	  lint --strict /deploy/helm/euroclear-instant -f /deploy/helm/euroclear-instant/values-prod.yaml
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" alpine/helm:$(HELM_VERSION) \
+	  lint --strict /deploy/helm/euroclear-instant -f /deploy/helm/euroclear-instant/values-local-k3d.yaml
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" alpine/helm:$(HELM_VERSION) \
+	  template euroclear-instant /deploy/helm/euroclear-instant -n euroclear \
+	  -f /deploy/helm/euroclear-instant/values-prod.yaml \
+	  | docker run --rm -i ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
+	    -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
+	docker run --rm -v "$(CURDIR)/deploy/platform:/platform:ro" ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
+	  -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
+	  /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml
 
 .PHONY: secrets vuln
 secrets: ## Scan git history for leaked secrets (gitleaks)
@@ -136,6 +154,16 @@ e2e: ## Run Playwright E2E smoke tests against the running Console stack
 
 sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
 	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
+
+##@ Local Kubernetes (k3d / WSL2 parity)
+.PHONY: k3d-up k3d-down
+k3d-up: ## Create local k3d cluster and apply namespaces + CI RBAC
+	k3d cluster create euroclear --agents 0 --k3s-arg "--disable=traefik@server:0" -p "28080:80@loadbalancer"
+	kubectl apply -f deploy/platform/namespaces.yaml
+	kubectl apply -f deploy/platform/rbac/ci-deployer-rbac.yaml
+
+k3d-down: ## Delete local k3d cluster
+	k3d cluster delete euroclear
 
 ##@ Build
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)

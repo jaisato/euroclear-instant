@@ -1,0 +1,75 @@
+# CloudNativePG PostgreSQL 16 cluster for EuroClear Instant ledger + Temporal persistence.
+# Requires the CloudNativePG operator installed in `cnpg-system`, plus:
+#   - Secret `euroclear-pg-app` (basic-auth username=ledger, password=<strong-password>)
+#   - Secret `cnpg-s3-creds` (ACCESS_KEY_ID, ACCESS_SECRET_KEY for Hetzner Object Storage)
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: euroclear-pg
+  namespace: data
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: database
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.8
+
+  bootstrap:
+    initdb:
+      database: ledger
+      owner: ledger
+      secret:
+        name: euroclear-pg-app
+      # Debezium Server connects as `ledger` over logical replication (pgoutput).
+      postInitSQL:
+        - ALTER ROLE ledger WITH REPLICATION;
+        - CREATE DATABASE temporal OWNER ledger;
+        - CREATE DATABASE temporal_visibility OWNER ledger;
+
+  postgresql:
+    parameters:
+      # Required for Debezium Transactional Outbox CDC.
+      wal_level: logical
+      max_replication_slots: "10"
+      max_wal_senders: "10"
+      max_connections: "200"
+      shared_buffers: "1GB"
+      effective_cache_size: "3GB"
+      work_mem: "16MB"
+      maintenance_work_mem: "256MB"
+      log_min_duration_statement: "250"
+      log_lock_waits: "on"
+
+  storage:
+    size: 20Gi
+    storageClass: local-path
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+
+  monitoring:
+    enablePodMonitor: true
+
+  backup:
+    retentionPolicy: "30d"
+    barmanObjectStore:
+      destinationPath: "s3://euroclear-instant-backups/cnpg"
+      endpointURL: "https://fsn1.your-objectstorage.com"
+      s3Credentials:
+        accessKeyId:
+          name: cnpg-s3-creds
+          key: ACCESS_KEY_ID
+        secretAccessKey:
+          name: cnpg-s3-creds
+          key: ACCESS_SECRET_KEY
+      wal:
+        compression: gzip
+        maxParallel: 2
+      data:
+        compression: gzip
+        immediateCheckpoint: true

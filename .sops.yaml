@@ -1,0 +1,8 @@
+# SOPS encryption rules for Kubernetes Secrets committed under `deploy/`.
+# Replace the placeholder age public key with the real operator + CI age public keys
+# generated via `age-keygen -o ~/.config/sops/age/keys.txt` (see docs/secrets-management.md).
+creation_rules:
+  - path_regex: ^deploy/.*secrets.*\.sops\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    age: >-
+      age1replacewithoperatorpublickey000000000000000000000000000000000

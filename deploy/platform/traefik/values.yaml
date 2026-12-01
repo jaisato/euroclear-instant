@@ -1,0 +1,63 @@
+# Upstream chart: traefik/traefik (https://traefik.github.io/charts)
+# Install:
+#   helm upgrade --install traefik traefik/traefik \
+#     -n traefik -f deploy/platform/traefik/values.yaml
+# Exposed strictly as ClusterIP; all public/ops traffic arrives via Cloudflare Tunnel
+# (`http://traefik.traefik.svc.cluster.local:80`) with TLS terminated at Cloudflare Edge.
+deployment:
+  replicas: 1
+
+service:
+  type: ClusterIP
+
+ports:
+  web:
+    port: 8000
+    exposedPort: 80
+    forwardedHeaders:
+      trustedIPs:
+        - 10.42.0.0/16
+    proxyProtocol:
+      insecure: false
+  websecure:
+    expose:
+      default: false
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+providers:
+  kubernetesCRD:
+    enabled: true
+    allowCrossNamespace: false
+  kubernetesIngress:
+    enabled: true
+    publishedService:
+      enabled: false
+
+metrics:
+  prometheus:
+    entryPoint: metrics
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+securityContext:
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsGroup: 65532
+  runAsNonRoot: true
+  runAsUser: 65532
+
+podSecurityContext:
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault

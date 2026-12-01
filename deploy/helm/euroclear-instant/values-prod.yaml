@@ -1,0 +1,26 @@
+# Production values for Hetzner CCX33 single-node k3s behind Cloudflare Tunnel.
+global:
+  environment: production
+  imageRegistry: ghcr.io/jaisato/euroclear-instant
+  imagePullPolicy: IfNotPresent
+  existingSecret: euroclear-instant-secrets
+
+ingress:
+  enabled: true
+  className: traefik
+  host: euroclear-instant.jasato.com
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+  traefikMiddleware:
+    enabled: true
+    rateLimitAverage: 30
+    rateLimitBurst: 60
+
+networkPolicy:
+  enabled: true
+
+autoscaling:
+  enabled: false
+
+pdb:
+  enabled: false

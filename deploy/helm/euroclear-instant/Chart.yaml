@@ -1,0 +1,9 @@
+apiVersion: v2
+name: euroclear-instant
+description: Umbrella Helm chart for EuroClear Instant SEPA Instant (ISO 20022) payments engine, Rust VoP/sanctions services, and Next.js Console.
+type: application
+version: 0.1.0
+appVersion: "0.4.0"
+kubeVersion: ">= 1.30.0-0"
+maintainers:
+  - name: jaisato
