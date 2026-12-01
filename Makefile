@@ -83,7 +83,7 @@ lint-helm: ## helm lint + template + kubeconform (deploy/helm & deploy/platform)
 	    -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
 	docker run --rm -v "$(CURDIR)/deploy/platform:/platform:ro" ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
 	  -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
-	  /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml
+	  /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/monitoring /platform/traefik/ops-ingresses.yaml
 
 .PHONY: secrets vuln
 secrets: ## Scan git history for leaked secrets (gitleaks)

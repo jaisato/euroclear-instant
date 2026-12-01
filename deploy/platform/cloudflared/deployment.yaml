@@ -1,6 +1,6 @@
 # Cloudflare Tunnel connector running inside k3s (outbound-only, zero open HTTP/HTTPS ports).
 # Requires secret `cloudflared-tunnel` in namespace `cloudflare` with key `TUNNEL_TOKEN`
-# (sourced from OpenTofu output `cloudflare_tunnel_token`, encrypted via SOPS + age).
+# (sourced from OpenTofu output `tunnel_token`, encrypted via SOPS + age).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

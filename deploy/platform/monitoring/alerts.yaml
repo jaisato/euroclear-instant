@@ -1,0 +1,160 @@
+# Prometheus / Grafana alert rules for EuroClear Instant production operations.
+# Mounted into the Grafana LGTM / Prometheus ruler stack deployed in Phase 6.
+#
+# Phase 6 OTel/Prometheus metric contract (forward-declared here, emitted in Phase 6):
+#   - euroclear_reconciliation_breaks_total (Counter)
+#   - euroclear_payment_duration_seconds_bucket (Histogram)
+#   - euroclear_vop_outcomes_total{outcome,degraded} (Counter)
+# Native CNPG metrics match pinned chart `cnpg/cloudnative-pg` 0.23.2 (CNPG 1.25);
+# Phase 6 scrape config must preserve CNPG's `cluster="euroclear-pg"` label.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: euroclear-alert-rules
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: alerting
+data:
+  euroclear-alerts.yaml: |
+    groups:
+      - name: euroclear.database.backups
+        interval: 60s
+        rules:
+          - alert: CNPGBackupStale
+            expr: |
+              (time() - cnpg_collector_last_available_backup_timestamp{cluster="euroclear-pg"}) > 93600
+              or absent(cnpg_collector_last_available_backup_timestamp{cluster="euroclear-pg"})
+            for: 15m
+            labels:
+              severity: critical
+              service: postgres
+            annotations:
+              summary: "CNPG daily backup for euroclear-pg is missing or older than 26 hours"
+              description: "No valid backup completed within 26 hours. Verify ScheduledBackup euroclear-pg-daily and S3 credentials."
+              runbook_url: "docs/runbooks/postgres-backup-restore.md"
+
+          - alert: CNPGWalArchivingFailing
+            expr: |
+              cnpg_pg_stat_archiver_failed_count{cluster="euroclear-pg"} > 0
+              and increase(cnpg_pg_stat_archiver_failed_count{cluster="euroclear-pg"}[15m]) > 0
+            for: 5m
+            labels:
+              severity: critical
+              service: postgres
+            annotations:
+              summary: "CNPG WAL archiving is failing for euroclear-pg"
+              description: "WAL segments are failing to archive to Hetzner Object Storage. Disk exhaustion risk if unaddressed."
+              runbook_url: "docs/runbooks/postgres-backup-restore.md"
+
+      - name: euroclear.cdc.debezium
+        interval: 30s
+        rules:
+          - alert: DebeziumReplicationSlotInactive
+            expr: |
+              cnpg_pg_replication_slots_active{cluster="euroclear-pg",slot_name="dbz_outbox_slot"} == 0
+              or absent(cnpg_pg_replication_slots_active{cluster="euroclear-pg",slot_name="dbz_outbox_slot"})
+            for: 5m
+            labels:
+              severity: critical
+              service: debezium
+            annotations:
+              summary: "Debezium logical replication slot dbz_outbox_slot is missing or inactive"
+              description: "Outbox CDC events are not streaming to Redpanda and PostgreSQL WAL will accumulate."
+              runbook_url: "docs/runbooks/postgres-backup-restore.md"
+
+          - alert: DebeziumWalLagHigh
+            expr: |
+              cnpg_pg_replication_slots_pg_wal_lsn_diff{cluster="euroclear-pg",slot_name="dbz_outbox_slot"} > 134217728
+            for: 10m
+            labels:
+              severity: warning
+              service: debezium
+            annotations:
+              summary: "Debezium WAL lag exceeds 128 MiB"
+              description: "Replication slot dbz_outbox_slot is lagging {{ $value | humanize1024 }}B behind primary WAL."
+              runbook_url: "docs/runbooks/postgres-backup-restore.md"
+
+      - name: euroclear.payments.sla
+        interval: 30s
+        rules:
+          - alert: ReconciliationBreakDetected
+            expr: |
+              euroclear_reconciliation_breaks_total > 0
+              and increase(euroclear_reconciliation_breaks_total[15m]) > 0
+            for: 1m
+            labels:
+              severity: critical
+              service: reconciliation
+            annotations:
+              summary: "24/7 reconciliation detected accounting breaks"
+              description: "Ledger settled transfers do not match beneficiary bank confirmations. Freeze manual intervention and triage immediately."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          - alert: SepaInstantLatencyHigh
+            expr: |
+              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds_bucket[5m])) by (le)) > 8
+            for: 5m
+            labels:
+              severity: warning
+              service: payments-worker
+            annotations:
+              summary: "SEPA Instant end-to-end p99 latency exceeds 8 seconds"
+              description: "p99 transfer settlement latency is {{ $value | printf \"%.2f\" }}s (EPC Regulation EU 2024/886 hard limit: 10s)."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          - alert: SepaInstantSlaBreach
+            expr: |
+              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds_bucket[5m])) by (le)) > 10
+            for: 2m
+            labels:
+              severity: critical
+              service: payments-worker
+            annotations:
+              summary: "SEPA Instant 10-second SLA breached (p99 > 10s)"
+              description: "p99 transfer duration is {{ $value | printf \"%.2f\" }}s. Inspect Temporal workers, Postgres locks, and bank-simulator fault policies."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          - alert: VopCircuitBreakerOpen
+            expr: |
+              (
+                sum(rate(euroclear_vop_outcomes_total{outcome="NOAP",degraded="true"}[5m]))
+                / clamp_min(sum(rate(euroclear_vop_outcomes_total[5m])), 1e-6) > 0.2
+              )
+              and sum(increase(euroclear_vop_outcomes_total[5m])) >= 10
+            for: 5m
+            labels:
+              severity: warning
+              service: vop-service
+            annotations:
+              summary: "VoP degraded NOAP rate exceeds 20%"
+              description: "Over 20% of EPC VoP checks are degrading fail-open to NOAP (responding PSP circuit breaker open or timeouts)."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+      - name: euroclear.edge.cloudflare
+        interval: 30s
+        rules:
+          - alert: CloudflareTunnelReplicaDegraded
+            expr: |
+              count(cloudflared_tunnel_ha_connections > 0) < 2
+              or absent(cloudflared_tunnel_ha_connections)
+            for: 3m
+            labels:
+              severity: warning
+              service: cloudflared
+            annotations:
+              summary: "Fewer than 2 cloudflared replicas have active HA connections"
+              description: "Cloudflare Tunnel redundancy is degraded; inspect cloudflare namespace pods."
+              runbook_url: "docs/runbooks/cloudflare-tunnel-outage.md"
+
+          - alert: CloudflareTunnelDown
+            expr: |
+              (sum(cloudflared_tunnel_ha_connections) or vector(0)) < 2
+            for: 2m
+            labels:
+              severity: critical
+              service: cloudflared
+            annotations:
+              summary: "Cloudflare Tunnel HA connections below 2 (total or near-total outage)"
+              description: "Only {{ $value }} active Cloudflare Tunnel HA connections remain; public console and CI k8s API access may be unavailable."
+              runbook_url: "docs/runbooks/cloudflare-tunnel-outage.md"

@@ -265,7 +265,7 @@ jobs:
               -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
           docker run --rm -v "$PWD/deploy/platform:/platform:ro" "$KUBECONFORM_IMAGE" \
             -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
-            /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml
+            /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/monitoring /platform/traefik/ops-ingresses.yaml
       - name: Trivy Kubernetes config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -285,6 +285,7 @@ jobs:
           kubectl apply -f deploy/platform/rbac/ci-deployer-rbac.yaml
           kubectl apply -f deploy/platform/cloudflared/deployment.yaml
           kubectl apply -f deploy/platform/debezium/deployment.yaml
+          kubectl apply -f deploy/platform/monitoring/alerts.yaml
           kubectl apply -f deploy/platform/traefik/ops-ingresses.yaml
           kubectl create secret generic euroclear-instant-secrets \
             -n euroclear \
@@ -298,7 +299,7 @@ jobs:
           kubectl create job --from=cronjob/euroclear-instant-sanctions-screener psa-check -n euroclear
           # Wait until kube-controller-manager has created pods for all 7 Deployments + 1 Job (8 pods in euroclear)
           # and both cloudflared replicas (2 pods in cloudflare) to eliminate async admission race conditions.
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             ec_pods=$(kubectl get pods -n euroclear --no-headers 2>/dev/null | wc -l)
             cf_pods=$(kubectl get pods -n cloudflare --no-headers 2>/dev/null | wc -l)
             if [ "$ec_pods" -ge 8 ] && [ "$cf_pods" -ge 2 ]; then
@@ -311,8 +312,14 @@ jobs:
           test "$(kubectl get pods -n euroclear --no-headers | wc -l)" -ge 8
           test "$(kubectl get pods -n cloudflare --no-headers | wc -l)" -ge 2
           # Verify zero Pod Security Admission violations occurred when scheduling pods.
-          ! kubectl get events -n euroclear -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
-          ! kubectl get events -n cloudflare -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
+          for ns in euroclear cloudflare; do
+            events_json="$(kubectl get events -n "$ns" -o json)"
+            violations="$(printf '%s' "$events_json" | jq '[.items[] | select(.reason == "FailedCreate" and ((.message // "") | test("violates PodSecurity")))] | length')"
+            if [ "$violations" -gt 0 ]; then
+              echo "PodSecurity admission violation detected in ${ns}" >&2
+              exit 1
+            fi
+          done
 
   compose-smoke:
     name: Compose smoke (infra + apps)
