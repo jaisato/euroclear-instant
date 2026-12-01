@@ -16,6 +16,9 @@ Thumbs.db
 *.p12
 *.pfx
 secrets/
+deploy/**/secrets.*.yaml
+!deploy/**/secrets.*.sops.yaml
+!deploy/**/secrets.example.yaml
 *.age
 !*.sops.*
 

@@ -128,19 +128,38 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Internal Traefik ingress controller.
+    # Internal Traefik ingress controller (post-DNAT container port 8000 for Service port 80).
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
       ports:
         - protocol: TCP
-          port: 80
-    # Cloudflare Edge QUIC/HTTPS + in-cluster Kubernetes API (default/kubernetes:443 for CI TCP tunnel).
+          port: 8000
+    # Cloudflare Edge QUIC/HTTPS (443, 7844) + k3s API endpoint (post-DNAT port 6443 for CI TCP tunnel).
     - ports:
         - protocol: TCP
           port: 443
         - protocol: TCP
+          port: 6443
+        - protocol: TCP
           port: 7844
         - protocol: UDP
           port: 7844
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cloudflared
+  namespace: cloudflare
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/name: cloudflared
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflared

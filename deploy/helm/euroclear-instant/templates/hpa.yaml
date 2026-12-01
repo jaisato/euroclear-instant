@@ -1,7 +1,7 @@
 {{- if .Values.autoscaling.enabled }}
 {{- $root := . -}}
 {{- range $name, $svc := .Values.services }}
-{{- if $svc.enabled }}
+{{- if and $svc.enabled (ne (toString ($svc.autoscaling | default true)) "false") }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

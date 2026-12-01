@@ -11,6 +11,8 @@ spec:
     average: {{ .Values.ingress.traefikMiddleware.rateLimitAverage }}
     burst: {{ .Values.ingress.traefikMiddleware.rateLimitBurst }}
     period: 1s
+    sourceCriterion:
+      requestHeaderName: CF-Connecting-IP
 ---
 {{- end }}
 apiVersion: networking.k8s.io/v1

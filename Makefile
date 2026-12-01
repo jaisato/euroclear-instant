@@ -75,6 +75,12 @@ lint-helm: ## helm lint + template + kubeconform (deploy/helm & deploy/platform)
 	  -f /deploy/helm/euroclear-instant/values-prod.yaml \
 	  | docker run --rm -i ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
 	    -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
+	docker run --rm -v "$(CURDIR)/deploy:/deploy:ro" alpine/helm:$(HELM_VERSION) \
+	  template euroclear-instant /deploy/helm/euroclear-instant -n euroclear \
+	  -f /deploy/helm/euroclear-instant/values-local-k3d.yaml \
+	  --set autoscaling.enabled=true --set pdb.enabled=true \
+	  | docker run --rm -i ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
+	    -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
 	docker run --rm -v "$(CURDIR)/deploy/platform:/platform:ro" ghcr.io/yannh/kubeconform:$(KUBECONFORM_VERSION) \
 	  -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
 	  /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml

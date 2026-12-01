@@ -1,7 +1,9 @@
 {{- if .Values.pdb.enabled }}
 {{- $root := . -}}
 {{- range $name, $svc := .Values.services }}
-{{- if and $svc.enabled (gt (int ($svc.replicaCount | default 1)) 1) }}
+{{- $hpaActive := and $root.Values.autoscaling.enabled (ne (toString ($svc.autoscaling | default true)) "false") }}
+{{- $effectiveReplicas := int (ternary $root.Values.autoscaling.minReplicas ($svc.replicaCount | default 1) $hpaActive) }}
+{{- if and $svc.enabled (gt $effectiveReplicas 1) }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

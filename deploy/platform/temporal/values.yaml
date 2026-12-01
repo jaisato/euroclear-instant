@@ -1,40 +1,50 @@
-# Upstream chart: temporal/temporal (https://go.temporal.io/helm-charts)
+# Upstream chart: temporal/temporal >= 1.0 (https://go.temporal.io/helm-charts)
 # Install:
-#   helm upgrade --install temporal temporal/temporal \
-#     -n data -f deploy/platform/temporal/values.yaml
+#   helm upgrade --install temporal temporal/temporal --version 1.0.0 \
+#     -n data -f deploy/platform/temporal/values.yaml --wait
 # Requires secret `euroclear-pg-app` in namespace `data` with key `password`.
 server:
   replicaCount: 1
   config:
     persistence:
-      default:
-        driver: sql
-        sql:
-          driver: postgres12
-          host: euroclear-pg-rw.data.svc.cluster.local
-          port: 5432
-          database: temporal
-          user: ledger
-          existingSecret: euroclear-pg-app
-          secretKey: password
-          maxConns: 20
-          maxIdleConns: 10
-          connectAttributes:
-            sslmode: require
-      visibility:
-        driver: sql
-        sql:
-          driver: postgres12
-          host: euroclear-pg-rw.data.svc.cluster.local
-          port: 5432
-          database: temporal_visibility
-          user: ledger
-          existingSecret: euroclear-pg-app
-          secretKey: password
-          maxConns: 10
-          maxIdleConns: 5
-          connectAttributes:
-            sslmode: require
+      defaultStore: default
+      visibilityStore: visibility
+      datastores:
+        default:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal
+            connectAddr: "euroclear-pg-rw.data.svc.cluster.local:5432"
+            connectProtocol: tcp
+            user: ledger
+            existingSecret: euroclear-pg-app
+            secretKey: password
+            maxConns: 20
+            maxIdleConns: 10
+            manageSchema: true
+            tls:
+              enabled: true
+              enableHostVerification: false
+        visibility:
+          sql:
+            pluginName: postgres12
+            databaseName: temporal_visibility
+            connectAddr: "euroclear-pg-rw.data.svc.cluster.local:5432"
+            connectProtocol: tcp
+            user: ledger
+            existingSecret: euroclear-pg-app
+            secretKey: password
+            maxConns: 10
+            maxIdleConns: 5
+            manageSchema: true
+            tls:
+              enabled: true
+              enableHostVerification: false
+    namespaces:
+      create: true
+      namespace:
+        - name: payments
+          retention: 72h
 
   frontend:
     replicaCount: 1
@@ -69,16 +79,3 @@ web:
   service:
     type: ClusterIP
     port: 8080
-
-cassandra:
-  enabled: false
-mysql:
-  enabled: false
-postgresql:
-  enabled: false
-elasticsearch:
-  enabled: false
-prometheus:
-  enabled: false
-grafana:
-  enabled: false

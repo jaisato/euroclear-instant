@@ -19,16 +19,19 @@ metadata:
     app.kubernetes.io/part-of: euroclear-instant
     app.kubernetes.io/component: ci-cd
 rules:
-  # Helm release storage (Secret driver) and application secret updates via SOPS.
+  # Helm release storage (Secret driver), ServiceAccounts, and app Services.
   - apiGroups: [""]
-    resources: ["secrets", "configmaps", "services", "serviceaccounts"]
+    resources: ["secrets", "services", "serviceaccounts"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods", "pods/log", "events"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments", "replicasets"]
+    resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["batch"]
     resources: ["cronjobs", "jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

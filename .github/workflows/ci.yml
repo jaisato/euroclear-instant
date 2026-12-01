@@ -74,6 +74,7 @@ jobs:
               - 'deploy/helm/**'
               - 'deploy/platform/**'
               - '.sops.yaml'
+              - '.trivyignore.yaml'
             compose:
               - *shared
               - 'deploy/compose/**'
@@ -256,6 +257,12 @@ jobs:
             -f /deploy/helm/euroclear-instant/values-prod.yaml \
             | docker run --rm -i "$KUBECONFORM_IMAGE" \
               -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
+          docker run --rm -v "$PWD/deploy:/deploy:ro" "$HELM_IMAGE" \
+            template euroclear-instant /deploy/helm/euroclear-instant -n euroclear \
+            -f /deploy/helm/euroclear-instant/values-local-k3d.yaml \
+            --set autoscaling.enabled=true --set pdb.enabled=true \
+            | docker run --rm -i "$KUBECONFORM_IMAGE" \
+              -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
           docker run --rm -v "$PWD/deploy/platform:/platform:ro" "$KUBECONFORM_IMAGE" \
             -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
             /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/traefik/ops-ingresses.yaml
@@ -287,8 +294,23 @@ jobs:
             -n euroclear \
             -f deploy/helm/euroclear-instant/values-prod.yaml \
             --set ingress.traefikMiddleware.enabled=false
-          kubectl get deployments,services,cronjobs,networkpolicies,ingresses -n euroclear
-          # Verify no Pod Security Admission violations occurred when scheduling pods.
+          # Trigger a one-off CronJob execution so sanctions-screener's PodSpec is also admitted under PSA restricted.
+          kubectl create job --from=cronjob/euroclear-instant-sanctions-screener psa-check -n euroclear
+          # Wait until kube-controller-manager has created pods for all 7 Deployments + 1 Job (8 pods in euroclear)
+          # and both cloudflared replicas (2 pods in cloudflare) to eliminate async admission race conditions.
+          for i in $(seq 1 30); do
+            ec_pods=$(kubectl get pods -n euroclear --no-headers 2>/dev/null | wc -l)
+            cf_pods=$(kubectl get pods -n cloudflare --no-headers 2>/dev/null | wc -l)
+            if [ "$ec_pods" -ge 8 ] && [ "$cf_pods" -ge 2 ]; then
+              break
+            fi
+            sleep 1
+          done
+          kubectl get deployments,services,cronjobs,jobs,pods,networkpolicies,ingresses -n euroclear
+          kubectl get deployments,pods,pdb,networkpolicies -n cloudflare
+          test "$(kubectl get pods -n euroclear --no-headers | wc -l)" -ge 8
+          test "$(kubectl get pods -n cloudflare --no-headers | wc -l)" -ge 2
+          # Verify zero Pod Security Admission violations occurred when scheduling pods.
           ! kubectl get events -n euroclear -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
           ! kubectl get events -n cloudflare -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))'
 

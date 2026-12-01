@@ -1,6 +1,7 @@
 {{- $root := . -}}
 {{- range $name, $svc := .Values.services }}
 {{- if $svc.enabled }}
+{{- $hpaActive := and $root.Values.autoscaling.enabled (ne (toString ($svc.autoscaling | default true)) "false") }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -11,7 +12,9 @@ metadata:
     app.kubernetes.io/name: {{ $name }}
     app.kubernetes.io/component: {{ $name }}
 spec:
-  replicas: {{ $svc.replicaCount | default 1 }}
+  {{- if not $hpaActive }}
+  replicas: {{ if hasKey $svc "replicaCount" }}{{ $svc.replicaCount }}{{ else }}1{{ end }}
+  {{- end }}
   revisionHistoryLimit: 3
   selector:
     matchLabels:
@@ -50,7 +53,7 @@ spec:
               protocol: TCP
           env:
             - name: APP_ENV
-              value: {{ $root.Values.global.environment | quote }}
+              value: {{ $svc.environment | default $root.Values.global.environment | quote }}
             - name: APP_VERSION
               value: {{ $root.Values.global.imageTag | default $root.Chart.AppVersion | quote }}
             - name: LOG_LEVEL
@@ -75,6 +78,15 @@ spec:
             - name: {{ $env.name }}
               value: {{ tpl $env.value $root | quote }}
             {{- end }}
+          {{- if $svc.needsDatabase }}
+          startupProbe:
+            httpGet:
+              path: {{ $svc.livenessPath }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          {{- end }}
           livenessProbe:
             httpGet:
               path: {{ $svc.livenessPath }}

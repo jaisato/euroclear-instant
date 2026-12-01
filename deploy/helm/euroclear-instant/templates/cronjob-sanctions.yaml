@@ -59,6 +59,10 @@ spec:
                     secretKeyRef:
                       name: {{ .Values.global.existingSecret }}
                       key: REDIS_URL
+                {{- range $env := .Values.sanctionsScreener.extraEnv }}
+                - name: {{ $env.name }}
+                  value: {{ tpl $env.value $ | quote }}
+                {{- end }}
               resources:
                 {{- toYaml .Values.sanctionsScreener.resources | nindent 16 }}
               volumeMounts:

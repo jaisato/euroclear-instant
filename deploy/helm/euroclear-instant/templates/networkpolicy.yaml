@@ -44,25 +44,110 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }}
-      ports:
-        - protocol: TCP
-          port: 5432
-        - protocol: TCP
-          port: 6379
-        - protocol: TCP
-          port: 9092
-        - protocol: TCP
-          port: 7233
-    - to:
-        - namespaceSelector:
-            matchLabels:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.observabilityNamespace }}
       ports:
         - protocol: TCP
           port: 4317
         - protocol: TCP
           port: 4318
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-allow-postgres-egress
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - payments-api
+          - payments-worker
+          - fraud-detector
+          - reconciliation
+          - sanctions-screener
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }}
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-allow-redis-egress
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - payments-api
+          - fraud-detector
+          - sanctions-screener
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }}
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-allow-redpanda-egress
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-detector
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }}
+      ports:
+        - protocol: TCP
+          port: 9092
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "euroclear-instant.fullname" . }}-allow-temporal-egress
+  labels:
+    {{- include "euroclear-instant.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: payments-worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }}
+      ports:
+        - protocol: TCP
+          port: 7233
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -84,7 +169,8 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.traefikNamespace }}
       ports:
         - protocol: TCP
-          port: 3000
+          port: {{ .Values.services.console.port }}
+{{- if .Values.networkPolicy.sanctionsEgress.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -100,7 +186,16 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - ports:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
         - protocol: TCP
           port: 443
+{{- end }}
 {{- end }}

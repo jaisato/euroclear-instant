@@ -44,6 +44,8 @@ networkPolicy:
   dataNamespace: data
   traefikNamespace: traefik
   observabilityNamespace: observability
+  sanctionsEgress:
+    enabled: false
 
 ingress:
   enabled: true
@@ -111,6 +113,10 @@ services:
   bank-simulator:
     enabled: true
     replicaCount: 1
+    # bank-simulator holds fault policies and settled transfer state in memory,
+    # and intentionally refuses APP_ENV=production.
+    environment: demo
+    autoscaling: false
     image: bank-simulator
     port: 8080
     runAsUser: 65532
@@ -246,6 +252,7 @@ sanctionsScreener:
   activeDeadlineSeconds: 300
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
+  extraEnv: []
   resources:
     requests:
       cpu: 100m

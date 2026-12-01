@@ -126,6 +126,13 @@ spec:
               value: "false"
             - name: JAVA_OPTS
               value: "-Xms256m -Xmx512m"
+          startupProbe:
+            httpGet:
+              path: /q/health/live
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
           livenessProbe:
             httpGet:
               path: /q/health/live

@@ -53,5 +53,7 @@ console:
     type: ClusterIP
     port: 8080
 
+# Prometheus Operator ServiceMonitor CRDs are not installed during base bootstrap;
+# Phase 6 scrapes metrics via OTel Collector.
 monitoring:
-  enabled: true
+  enabled: false
