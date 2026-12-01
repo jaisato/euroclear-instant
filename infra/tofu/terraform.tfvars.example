@@ -6,9 +6,9 @@ server_type           = "ccx33"
 root_domain           = "jasato.com"
 k3s_version           = "v1.32.3+k3s1"
 waf_requests_per_10s  = 60
-access_allowed_emails = ["jairosarabia@gmail.com"]
+access_allowed_emails = ["operator@example.com"]
 
-# Replace with your static admin IP/CIDR (never 0.0.0.0/0):
+# Replace with your static admin IP/CIDR (>= /24 IPv4 or >= /48 IPv6):
 admin_ssh_cidrs = ["203.0.113.10/32"]
 
 # Populate via TF_VAR_* environment variables (never commit real values):

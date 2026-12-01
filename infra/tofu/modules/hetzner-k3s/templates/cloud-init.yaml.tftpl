@@ -6,9 +6,10 @@ users:
   - name: ops
     groups: [sudo]
     shell: /bin/bash
+    lock_passwd: true
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
     ssh_authorized_keys:
-      - ${ssh_public_key}
+      - ${jsonencode(trimspace(ssh_public_key))}
 
 packages:
   - apt-listchanges
@@ -17,26 +18,30 @@ packages:
   - fail2ban
   - jq
   - open-iscsi
+  - python3-systemd
   - unattended-upgrades
 
 write_files:
-  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+  # OpenSSH uses first-match-wins across sshd_config.d/*.conf; prefix 00- sorts
+  # before 50-cloud-init.conf so hardening directives always take precedence.
+  - path: /etc/ssh/sshd_config.d/00-hardening.conf
     permissions: "0600"
     content: |
       PermitRootLogin no
       PasswordAuthentication no
       KbdInteractiveAuthentication no
-      ChallengeResponseAuthentication no
       UsePAM yes
       X11Forwarding no
       MaxAuthTries 3
       AllowUsers ops
 
+  # Ubuntu 24.04 ships journald without rsyslog (/var/log/auth.log is absent).
   - path: /etc/fail2ban/jail.d/sshd.local
     permissions: "0644"
     content: |
       [sshd]
       enabled = true
+      backend = systemd
       port = ssh
       maxretry = 5
       bantime = 1h
@@ -58,11 +63,28 @@ write_files:
   - path: /etc/sysctl.d/99-euroclear-k3s.conf
     permissions: "0644"
     content: |
-      net.ipv4.conf.all.rp_filter = 1
-      net.ipv4.conf.default.rp_filter = 1
+      net.ipv4.conf.all.rp_filter = 2
+      net.ipv4.conf.default.rp_filter = 2
       net.ipv4.tcp_syncookies = 1
       fs.inotify.max_user_watches = 524288
       fs.inotify.max_user_instances = 512
+
+  - path: /etc/rancher/k3s/audit-policy.yaml
+    permissions: "0600"
+    content: |
+      apiVersion: audit.k8s.io/v1
+      kind: Policy
+      rules:
+        - level: Metadata
+          resources:
+            - group: ""
+              resources: ["secrets", "configmaps", "serviceaccounts"]
+        - level: RequestResponse
+          verbs: ["create", "update", "patch", "delete"]
+          resources:
+            - group: "rbac.authorization.k8s.io"
+              resources: ["clusterroles", "clusterrolebindings", "roles", "rolebindings"]
+        - level: None
 
   - path: /etc/rancher/k3s/config.yaml
     permissions: "0600"
@@ -72,20 +94,36 @@ write_files:
         - servicelb
         - traefik
       tls-san:
-        - "${k8s_tls_san}"
+        - ${jsonencode(k8s_tls_san)}
       kube-apiserver-arg:
         - "anonymous-auth=false"
+        - "audit-policy-file=/etc/rancher/k3s/audit-policy.yaml"
+        - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
         - "audit-log-maxage=30"
         - "audit-log-maxbackup=10"
         - "audit-log-maxsize=50"
 
 runcmd:
   - sysctl --system
-  - systemctl reload ssh || systemctl restart ssh
+  - mkdir -p /run/sshd
+  - sshd -t
+  - systemctl reload ssh.service 2>/dev/null || systemctl restart ssh.socket
   - systemctl enable --now fail2ban
   - systemctl enable --now iscsid
-  - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" sh -s - server
-  - mkdir -p /home/ops/.kube
+  - mkdir -p -m 0700 /var/lib/rancher/k3s/server/logs
+  - |
+    set -euo pipefail
+    K3S_VER="${k3s_version}"
+    K3S_TAG="$(printf '%s' "$K3S_VER" | sed 's/+/%2B/g')"
+    TMPDIR="$(mktemp -d)"
+    trap 'rm -rf "$TMPDIR"' EXIT
+    curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$K3S_TAG/k3s" -o "$TMPDIR/k3s"
+    curl -fsSL "https://github.com/k3s-io/k3s/releases/download/$K3S_TAG/sha256sum-amd64.txt" -o "$TMPDIR/sha256sum-amd64.txt"
+    (cd "$TMPDIR" && grep -E '  k3s$' sha256sum-amd64.txt | sha256sum -c -)
+    install -m 0755 "$TMPDIR/k3s" /usr/local/bin/k3s
+    curl -fsSL "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VER/install.sh" -o "$TMPDIR/install.sh"
+    INSTALL_K3S_SKIP_DOWNLOAD=true sh "$TMPDIR/install.sh" server
+  - mkdir -p -m 0700 /home/ops/.kube
   - cp /etc/rancher/k3s/k3s.yaml /home/ops/.kube/config
   - chown -R ops:ops /home/ops/.kube
   - chmod 0600 /home/ops/.kube/config

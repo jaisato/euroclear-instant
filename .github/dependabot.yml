@@ -64,7 +64,10 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: terraform
-    directory: /infra/tofu
+    directories:
+      - /infra/tofu
+      - /infra/tofu/modules/hetzner-k3s
+      - /infra/tofu/modules/cloudflare-edge
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "build(deps)" }
     groups:

@@ -23,7 +23,7 @@ locals {
     }
   }
 
-  traefik_origin = "http://traefik.traefik.svc.cluster.local:80"
+  traefik_origin = var.traefik_origin
 }
 
 resource "random_id" "tunnel_secret" {
@@ -113,17 +113,19 @@ resource "cloudflare_zero_trust_access_policy" "ops_ui_allow" {
 
 # Kubernetes API exposed exclusively via Cloudflare Access TCP + CI Service Token.
 resource "cloudflare_zero_trust_access_service_token" "ci_deployer" {
-  account_id = var.cloudflare_account_id
-  name       = "${var.project_name}-${var.environment}-ci-deployer"
-  duration   = "8760h"
+  account_id           = var.cloudflare_account_id
+  name                 = "${var.project_name}-${var.environment}-ci-deployer"
+  duration             = "8760h"
+  min_days_for_renewal = 30
 }
 
 resource "cloudflare_zero_trust_access_application" "k8s_api" {
-  account_id       = var.cloudflare_account_id
-  name             = "EuroClear Instant — k3s API (CI)"
-  domain           = local.hostnames.k8s
-  type             = "self_hosted"
-  session_duration = "1h"
+  account_id           = var.cloudflare_account_id
+  name                 = "EuroClear Instant — k3s API (CI)"
+  domain               = local.hostnames.k8s
+  type                 = "self_hosted"
+  session_duration     = "1h"
+  app_launcher_visible = false
 }
 
 resource "cloudflare_zero_trust_access_policy" "k8s_api_ci_only" {
@@ -148,9 +150,9 @@ resource "cloudflare_ruleset" "waf_rate_limit" {
 
   rules {
     action      = "block"
-    description = "Rate-limit requests to ${local.hostnames.console}"
+    description = "Rate-limit API requests to ${local.hostnames.console}"
     enabled     = true
-    expression  = "(http.host eq \"${local.hostnames.console}\")"
+    expression  = "(http.host eq \"${local.hostnames.console}\" and starts_with(http.request.uri.path, \"/api/\"))"
 
     ratelimit {
       characteristics     = ["cf.colo.id", "ip.src"]

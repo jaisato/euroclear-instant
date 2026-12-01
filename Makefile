@@ -51,13 +51,14 @@ lint-web: ## eslint + tsc (console)
 	cd $(CONSOLE) && npm run lint && npm run typecheck
 
 lint-infra: ## tofu fmt/validate + tflint (infra/tofu)
-	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work:ro" -w /work \
 	  ghcr.io/opentofu/opentofu:$(OPENTOFU_VERSION) fmt -check -recursive
-	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work:ro" -w /work \
+	  -e TF_DATA_DIR=/tmp/.terraform \
 	  -e TF_VAR_state_passphrase="local-validation-only-dummy-passphrase-32" \
 	  --entrypoint /bin/sh ghcr.io/opentofu/opentofu:$(OPENTOFU_VERSION) -c \
-	  "tofu init -backend=false -input=false && tofu validate"
-	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	  'tofu init -backend=false -input=false && tofu validate'
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work:ro" -w /work \
 	  ghcr.io/terraform-linters/tflint:$(TFLINT_VERSION) --recursive
 
 .PHONY: secrets vuln

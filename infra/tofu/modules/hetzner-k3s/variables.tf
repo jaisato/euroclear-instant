@@ -25,13 +25,35 @@ variable "ssh_public_key" {
 }
 
 variable "admin_ssh_cidrs" {
-  description = "CIDR allowlist allowed to reach SSH (22/tcp)."
+  description = "Narrow CIDR allowlist allowed to reach SSH (22/tcp)."
   type        = list(string)
+
+  validation {
+    condition = (
+      length(var.admin_ssh_cidrs) > 0 &&
+      alltrue([
+        for raw in var.admin_ssh_cidrs : (
+          can(cidrhost(trimspace(raw), 0)) &&
+          (
+            strcontains(raw, ":")
+            ? tonumber(split("/", trimspace(raw))[1]) >= 48
+            : tonumber(split("/", trimspace(raw))[1]) >= 24
+          )
+        )
+      ])
+    )
+    error_message = "admin_ssh_cidrs must contain valid narrow CIDRs (>= /24 IPv4 or >= /48 IPv6)."
+  }
 }
 
 variable "k3s_version" {
   description = "Pinned k3s release version."
   type        = string
+
+  validation {
+    condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$", var.k3s_version))
+    error_message = "k3s_version must match vX.Y.Z+k3sN."
+  }
 }
 
 variable "k8s_tls_san" {
