@@ -236,9 +236,12 @@ services:
   debezium:
     <<: *restart
     profiles: [apps]
-    image: quay.io/debezium/server:3.1.1.Final
+    image: quay.io/debezium/server:3.7.1.Final
     environment:
       LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:-ledger-local}
+      # The 3.7 image attaches the OpenTelemetry Java agent by default, and its Kafka
+      # instrumentation replaces the outbox traceparent header with a trace of its own.
+      OTEL_ENABLED: "false"
     ports: ["${BIND_ADDR:-127.0.0.1}:${DEBEZIUM_PORT:-28084}:8080"]
     volumes:
       - ./debezium/application.properties:/debezium/config/application.properties:ro
@@ -331,7 +334,7 @@ services:
   otel-lgtm:
     <<: *restart
     profiles: [obs]
-    image: grafana/otel-lgtm:0.41.1
+    image: grafana/otel-lgtm:0.41.2
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
