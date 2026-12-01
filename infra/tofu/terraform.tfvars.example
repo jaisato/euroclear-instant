@@ -1,0 +1,20 @@
+# Copy to terraform.tfvars (gitignored) or pass sensitive values via TF_VAR_* env vars.
+project_name          = "euroclear-instant"
+environment           = "production"
+hetzner_location      = "fsn1"
+server_type           = "ccx33"
+root_domain           = "jasato.com"
+k3s_version           = "v1.32.3+k3s1"
+waf_requests_per_10s  = 60
+access_allowed_emails = ["jairosarabia@gmail.com"]
+
+# Replace with your static admin IP/CIDR (never 0.0.0.0/0):
+admin_ssh_cidrs = ["203.0.113.10/32"]
+
+# Populate via TF_VAR_* environment variables (never commit real values):
+# TF_VAR_state_passphrase
+# TF_VAR_hcloud_token
+# TF_VAR_ssh_public_key
+# TF_VAR_cloudflare_api_token
+# TF_VAR_cloudflare_account_id
+# TF_VAR_cloudflare_zone_id

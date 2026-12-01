@@ -1,0 +1,91 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+
+users:
+  - name: ops
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+packages:
+  - apt-listchanges
+  - ca-certificates
+  - curl
+  - fail2ban
+  - jq
+  - open-iscsi
+  - unattended-upgrades
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-hardening.conf
+    permissions: "0600"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      ChallengeResponseAuthentication no
+      UsePAM yes
+      X11Forwarding no
+      MaxAuthTries 3
+      AllowUsers ops
+
+  - path: /etc/fail2ban/jail.d/sshd.local
+    permissions: "0644"
+    content: |
+      [sshd]
+      enabled = true
+      port = ssh
+      maxretry = 5
+      bantime = 1h
+      findtime = 10m
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+
+  - path: /etc/apt/apt.conf.d/51unattended-upgrades-local
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+  - path: /etc/sysctl.d/99-euroclear-k3s.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.default.rp_filter = 1
+      net.ipv4.tcp_syncookies = 1
+      fs.inotify.max_user_watches = 524288
+      fs.inotify.max_user_instances = 512
+
+  - path: /etc/rancher/k3s/config.yaml
+    permissions: "0600"
+    content: |
+      write-kubeconfig-mode: "0600"
+      disable:
+        - servicelb
+        - traefik
+      tls-san:
+        - "${k8s_tls_san}"
+      kube-apiserver-arg:
+        - "anonymous-auth=false"
+        - "audit-log-maxage=30"
+        - "audit-log-maxbackup=10"
+        - "audit-log-maxsize=50"
+
+runcmd:
+  - sysctl --system
+  - systemctl reload ssh || systemctl restart ssh
+  - systemctl enable --now fail2ban
+  - systemctl enable --now iscsid
+  - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" sh -s - server
+  - mkdir -p /home/ops/.kube
+  - cp /etc/rancher/k3s/k3s.yaml /home/ops/.kube/config
+  - chown -R ops:ops /home/ops/.kube
+  - chmod 0600 /home/ops/.kube/config

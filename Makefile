@@ -12,6 +12,8 @@ GOLANGCI_LINT_VERSION    := v2.15.0
 GO_TEST_COVERAGE_VERSION := v2.23.0
 GOVULNCHECK_VERSION      := v1.10.0
 GITLEAKS_VERSION         := v8.30.0
+OPENTOFU_VERSION         := 1.9.1
+TFLINT_VERSION           := v0.55.1
 
 ##@ General
 .PHONY: help
@@ -28,8 +30,8 @@ setup: ## Install console dependencies and pre-commit hooks
 	fi
 
 ##@ Quality
-.PHONY: lint lint-go lint-rust lint-web
-lint: lint-go lint-rust lint-web ## Lint every component
+.PHONY: lint lint-go lint-rust lint-web lint-infra
+lint: lint-go lint-rust lint-web lint-infra ## Lint every component
 
 lint-go: ## gofmt + golangci-lint (payments)
 	@cd $(PAYMENTS) && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
@@ -47,6 +49,16 @@ lint-rust: ## rustfmt + clippy + cargo-deny (vop)
 
 lint-web: ## eslint + tsc (console)
 	cd $(CONSOLE) && npm run lint && npm run typecheck
+
+lint-infra: ## tofu fmt/validate + tflint (infra/tofu)
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	  ghcr.io/opentofu/opentofu:$(OPENTOFU_VERSION) fmt -check -recursive
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	  -e TF_VAR_state_passphrase="local-validation-only-dummy-passphrase-32" \
+	  --entrypoint /bin/sh ghcr.io/opentofu/opentofu:$(OPENTOFU_VERSION) -c \
+	  "tofu init -backend=false -input=false && tofu validate"
+	docker run --rm -v "$(CURDIR)/infra/tofu:/work" -w /work \
+	  ghcr.io/terraform-linters/tflint:$(TFLINT_VERSION) --recursive
 
 .PHONY: secrets vuln
 secrets: ## Scan git history for leaked secrets (gitleaks)
