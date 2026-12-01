@@ -1,0 +1,203 @@
+name: Deploy Production
+
+on:
+  workflow_run:
+    workflows: ["Images"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (defaults to sha-<short_sha>)"
+        required: false
+        type: string
+      dry_run:
+        description: "Render & diff via helm upgrade --dry-run without mutating the cluster"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HELM_IMAGE: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+  CLOUDFLARED_IMAGE: cloudflare/cloudflared:2025.4.0@sha256:522827fe6220249d72ade9a85cf5bdcc52c18ef1d13c7a3bb7480f56a0fd36e6
+  HURL_IMAGE: ghcr.io/orange-opensource/hurl:6.1.1@sha256:0fafe31238304394bcba7ab49509dcbb4356798b6a99973d41ef722f6cbbb1e9
+  K8S_TUNNEL_HOST: euroclear-instant-k8s.jasato.com
+  PROD_HOST: https://euroclear-instant.jasato.com
+  HELM_RELEASE: euroclear-instant
+  HELM_NAMESPACE: euroclear
+
+jobs:
+  deploy:
+    name: Deploy to Hetzner k3s
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://euroclear-instant.jasato.com
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check production deploy secrets
+        id: preflight
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          KUBECONFIG_CI_B64: ${{ secrets.KUBECONFIG_CI_B64 }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET KUBECONFIG_CI_B64; do
+            if [ -z "${!var:-}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Production deploy skipped (cluster secrets not yet provisioned)"
+              echo "Missing GitHub \`production\` Environment secrets: \`${missing[*]}\`."
+              echo "Provision Hetzner + Cloudflare via \`infra/tofu\`, bootstrap \`deploy/platform\`, and add the secrets to enable automatic deployment."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.preflight.outputs.ready == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Resolve target image tag
+        id: target
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            short_sha="$(git rev-parse --short=7 HEAD)"
+            tag="sha-${short_sha}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Deploying image tag: ${tag}"
+
+      - name: Materialize scoped kubeconfig & open Cloudflare Access TCP tunnel
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          KUBECONFIG_CI_B64: ${{ secrets.KUBECONFIG_CI_B64 }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
+          printf '%s' "$KUBECONFIG_CI_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+
+          docker run -d --name cf-k8s-tunnel --network host \
+            -e CF_ACCESS_CLIENT_ID \
+            -e CF_ACCESS_CLIENT_SECRET \
+            "$CLOUDFLARED_IMAGE" \
+            access tcp \
+            --hostname "$K8S_TUNNEL_HOST" \
+            --url 127.0.0.1:16443 \
+            --service-token-id "$CF_ACCESS_CLIENT_ID" \
+            --service-token-secret "$CF_ACCESS_CLIENT_SECRET"
+
+          for _ in $(seq 1 30); do
+            if bash -c '</dev/tcp/127.0.0.1/16443' 2>/dev/null; then
+              echo "Cloudflare Access TCP tunnel listening on 127.0.0.1:16443"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Timed out waiting for Cloudflare Access TCP tunnel" >&2
+          docker logs cf-k8s-tunnel >&2 || true
+          exit 1
+
+      - name: Record current Helm revision for rollback safety
+        id: prev
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          rev="$(docker run --rm --network host \
+            -v "$RUNNER_TEMP/kubeconfig:/kubeconfig:ro" \
+            -e KUBECONFIG=/kubeconfig \
+            "$HELM_IMAGE" history "$HELM_RELEASE" -n "$HELM_NAMESPACE" --max 1 -o json 2>/dev/null \
+            | jq -r '.[0].revision // empty' || true)"
+          echo "revision=${rev}" >> "$GITHUB_OUTPUT"
+          echo "Previous Helm revision: ${rev:-none}"
+
+      - name: Helm upgrade (--atomic --wait)
+        id: deploy
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          IMAGE_TAG: ${{ steps.target.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            extra_args+=(--dry-run --debug)
+          else
+            extra_args+=(--atomic --wait --timeout 5m)
+          fi
+          docker run --rm --network host \
+            -v "$RUNNER_TEMP/kubeconfig:/kubeconfig:ro" \
+            -v "$PWD/deploy:/deploy:ro" \
+            -e KUBECONFIG=/kubeconfig \
+            "$HELM_IMAGE" upgrade --install "$HELM_RELEASE" /deploy/helm/euroclear-instant \
+            -n "$HELM_NAMESPACE" \
+            -f /deploy/helm/euroclear-instant/values-prod.yaml \
+            --set "global.imageTag=${IMAGE_TAG}" \
+            "${extra_args[@]}"
+
+      - name: Run production Hurl smoke tests
+        id: smoke
+        if: steps.preflight.outputs.ready == 'true' && inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/tests/smoke:/smoke:ro" \
+            "$HURL_IMAGE" \
+            --test \
+            --variable "host=${PROD_HOST}" \
+            --retry 5 \
+            --retry-interval 3s \
+            /smoke/prod.hurl
+
+      - name: Automatic Helm rollback on smoke test failure
+        if: >-
+          failure() &&
+          steps.preflight.outputs.ready == 'true' &&
+          steps.deploy.outcome == 'success' &&
+          steps.prev.outputs.revision != '' &&
+          inputs.dry_run != true
+        env:
+          PREV_REVISION: ${{ steps.prev.outputs.revision }}
+        run: |
+          set -euo pipefail
+          echo "Smoke tests failed; rolling back ${HELM_RELEASE} to revision ${PREV_REVISION}" >&2
+          docker run --rm --network host \
+            -v "$RUNNER_TEMP/kubeconfig:/kubeconfig:ro" \
+            -e KUBECONFIG=/kubeconfig \
+            "$HELM_IMAGE" rollback "$HELM_RELEASE" "$PREV_REVISION" \
+            -n "$HELM_NAMESPACE" --wait --timeout 5m
+
+      - name: Close Cloudflare Access tunnel & wipe kubeconfig
+        if: always() && steps.preflight.outputs.ready == 'true'
+        run: |
+          docker rm -f cf-k8s-tunnel 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/kubeconfig"
