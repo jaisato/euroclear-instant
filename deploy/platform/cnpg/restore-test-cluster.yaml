@@ -13,10 +13,19 @@ spec:
   instances: 1
   imageName: ghcr.io/cloudnative-pg/postgresql:16.8
 
+  # Must meet or exceed primary's WAL recovery minimums (`deploy/platform/cnpg/cluster.yaml`)
+  # or PostgreSQL aborts hot-standby archive recovery (`max_connections` mismatch).
+  postgresql:
+    parameters:
+      wal_level: logical
+      max_replication_slots: "10"
+      max_wal_senders: "10"
+      max_connections: "200"
+
   bootstrap:
     recovery:
       source: euroclear-pg-backup
-      # Optional: uncomment or patch via `scripts/verify-restore.sh --target-time`
+      # Optional: patched dynamically via `scripts/verify-restore.sh --target-time`
       # recoveryTarget:
       #   targetTime: "2026-01-01 00:00:00.00000+00"
 

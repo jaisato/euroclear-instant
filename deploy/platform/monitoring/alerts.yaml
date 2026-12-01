@@ -1,5 +1,12 @@
 # Prometheus / Grafana alert rules for EuroClear Instant production operations.
 # Mounted into the Grafana LGTM / Prometheus ruler stack deployed in Phase 6.
+#
+# Phase 6 OTel/Prometheus metric contract (forward-declared here, emitted in Phase 6):
+#   - euroclear_reconciliation_breaks_total (Counter)
+#   - euroclear_payment_duration_seconds_bucket (Histogram)
+#   - euroclear_vop_outcomes_total{outcome,degraded} (Counter)
+# Native CNPG metrics match pinned chart `cnpg/cloudnative-pg` 0.23.2 (CNPG 1.25);
+# Phase 6 scrape config must preserve CNPG's `cluster="euroclear-pg"` label.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -17,13 +24,14 @@ data:
           - alert: CNPGBackupStale
             expr: |
               (time() - cnpg_collector_last_available_backup_timestamp{cluster="euroclear-pg"}) > 93600
+              or absent(cnpg_collector_last_available_backup_timestamp{cluster="euroclear-pg"})
             for: 15m
             labels:
               severity: critical
               service: postgres
             annotations:
-              summary: "CNPG daily backup for euroclear-pg is older than 26 hours"
-              description: "Last completed backup is {{ $value | humanizeDuration }} old. Verify ScheduledBackup euroclear-pg-daily and S3 credentials."
+              summary: "CNPG daily backup for euroclear-pg is missing or older than 26 hours"
+              description: "No valid backup completed within 26 hours. Verify ScheduledBackup euroclear-pg-daily and S3 credentials."
               runbook_url: "docs/runbooks/postgres-backup-restore.md"
 
           - alert: CNPGWalArchivingFailing
@@ -45,12 +53,13 @@ data:
           - alert: DebeziumReplicationSlotInactive
             expr: |
               cnpg_pg_replication_slots_active{cluster="euroclear-pg",slot_name="dbz_outbox_slot"} == 0
+              or absent(cnpg_pg_replication_slots_active{cluster="euroclear-pg",slot_name="dbz_outbox_slot"})
             for: 5m
             labels:
               severity: critical
               service: debezium
             annotations:
-              summary: "Debezium logical replication slot dbz_outbox_slot is inactive"
+              summary: "Debezium logical replication slot dbz_outbox_slot is missing or inactive"
               description: "Outbox CDC events are not streaming to Redpanda and PostgreSQL WAL will accumulate."
               runbook_url: "docs/runbooks/postgres-backup-restore.md"
 
@@ -108,28 +117,44 @@ data:
 
           - alert: VopCircuitBreakerOpen
             expr: |
-              sum(rate(euroclear_vop_outcomes_total{outcome="NOAP"}[5m]))
-              / clamp_min(sum(rate(euroclear_vop_outcomes_total[5m])), 1e-6) > 0.2
+              (
+                sum(rate(euroclear_vop_outcomes_total{outcome="NOAP",degraded="true"}[5m]))
+                / clamp_min(sum(rate(euroclear_vop_outcomes_total[5m])), 1e-6) > 0.2
+              )
+              and sum(increase(euroclear_vop_outcomes_total[5m])) >= 10
             for: 5m
             labels:
               severity: warning
               service: vop-service
             annotations:
-              summary: "VoP NOAP degradation rate exceeds 20%"
-              description: "Over 20% of EPC VoP checks are degrading to NOAP (responding PSP circuit breaker open or timeouts)."
+              summary: "VoP degraded NOAP rate exceeds 20%"
+              description: "Over 20% of EPC VoP checks are degrading fail-open to NOAP (responding PSP circuit breaker open or timeouts)."
               runbook_url: "docs/runbooks/reconciliation-break-incident.md"
 
       - name: euroclear.edge.cloudflare
         interval: 30s
         rules:
+          - alert: CloudflareTunnelReplicaDegraded
+            expr: |
+              count(cloudflared_tunnel_ha_connections > 0) < 2
+              or absent(cloudflared_tunnel_ha_connections)
+            for: 3m
+            labels:
+              severity: warning
+              service: cloudflared
+            annotations:
+              summary: "Fewer than 2 cloudflared replicas have active HA connections"
+              description: "Cloudflare Tunnel redundancy is degraded; inspect cloudflare namespace pods."
+              runbook_url: "docs/runbooks/cloudflare-tunnel-outage.md"
+
           - alert: CloudflareTunnelDown
             expr: |
-              sum(cloudflared_tunnel_ha_connections) < 2
+              (sum(cloudflared_tunnel_ha_connections) or vector(0)) < 2
             for: 2m
             labels:
               severity: critical
               service: cloudflared
             annotations:
-              summary: "Cloudflare Tunnel HA connections below 2"
-              description: "Only {{ $value }} active Cloudflare Tunnel HA connections remain; public console and CI k8s API access may be degraded."
+              summary: "Cloudflare Tunnel HA connections below 2 (total or near-total outage)"
+              description: "Only {{ $value }} active Cloudflare Tunnel HA connections remain; public console and CI k8s API access may be unavailable."
               runbook_url: "docs/runbooks/cloudflare-tunnel-outage.md"

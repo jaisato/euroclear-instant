@@ -285,6 +285,7 @@ jobs:
           kubectl apply -f deploy/platform/rbac/ci-deployer-rbac.yaml
           kubectl apply -f deploy/platform/cloudflared/deployment.yaml
           kubectl apply -f deploy/platform/debezium/deployment.yaml
+          kubectl apply -f deploy/platform/monitoring/alerts.yaml
           kubectl apply -f deploy/platform/traefik/ops-ingresses.yaml
           kubectl create secret generic euroclear-instant-secrets \
             -n euroclear \
@@ -311,14 +312,14 @@ jobs:
           test "$(kubectl get pods -n euroclear --no-headers | wc -l)" -ge 8
           test "$(kubectl get pods -n cloudflare --no-headers | wc -l)" -ge 2
           # Verify zero Pod Security Admission violations occurred when scheduling pods.
-          if kubectl get events -n euroclear -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))' >/dev/null; then
-            echo "PodSecurity admission violation detected in euroclear" >&2
-            exit 1
-          fi
-          if kubectl get events -n cloudflare -o json | jq -e '.items[] | select(.reason == "FailedCreate" and (.message | test("violates PodSecurity")))' >/dev/null; then
-            echo "PodSecurity admission violation detected in cloudflare" >&2
-            exit 1
-          fi
+          for ns in euroclear cloudflare; do
+            events_json="$(kubectl get events -n "$ns" -o json)"
+            violations="$(printf '%s' "$events_json" | jq '[.items[] | select(.reason == "FailedCreate" and ((.message // "") | test("violates PodSecurity")))] | length')"
+            if [ "$violations" -gt 0 ]; then
+              echo "PodSecurity admission violation detected in ${ns}" >&2
+              exit 1
+            fi
+          done
 
   compose-smoke:
     name: Compose smoke (infra + apps)

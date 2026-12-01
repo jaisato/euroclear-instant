@@ -10,7 +10,7 @@ EuroClear Instant never stores plaintext credentials in Git. All Kubernetes `Sec
 | `euroclear-pg-app` | `data` | `username`, `password` | CNPG `euroclear-pg`, Debezium, Temporal |
 | `cnpg-s3-creds` | `data` | `ACCESS_KEY_ID`, `ACCESS_SECRET_KEY` | CNPG WAL archiving & base backups (Hetzner Object Storage) |
 | `redis-auth` | `data` | `redis-password` | Redis standalone chart |
-| `cloudflared-tunnel` | `cloudflare` | `TUNNEL_TOKEN` | `cloudflared` Deployment (from `tofu output -raw cloudflare_tunnel_token`) |
+| `cloudflared-tunnel` | `cloudflare` | `TUNNEL_TOKEN` | `cloudflared` Deployment (from `tofu output -raw tunnel_token`) |
 
 ## One-Time Setup
 
