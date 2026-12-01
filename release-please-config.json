@@ -17,14 +17,12 @@
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
-          "type": "yaml",
-          "path": "deploy/helm/euroclear-instant/Chart.yaml",
-          "jsonpath": "$.appVersion"
+          "type": "generic",
+          "path": "deploy/helm/euroclear-instant/Chart.yaml"
         },
         {
-          "type": "yaml",
-          "path": "deploy/helm/euroclear-instant/values.yaml",
-          "jsonpath": "$.global.imageTag"
+          "type": "generic",
+          "path": "deploy/helm/euroclear-instant/values.yaml"
         }
       ]
     }

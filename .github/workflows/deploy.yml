@@ -54,6 +54,7 @@ jobs:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           KUBECONFIG_CI_B64: ${{ secrets.KUBECONFIG_CI_B64 }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           missing=()
@@ -69,6 +70,10 @@ jobs:
               echo "Missing GitHub \`production\` Environment secrets: \`${missing[*]}\`."
               echo "Provision Hetzner + Cloudflare via \`infra/tofu\`, bootstrap \`deploy/platform\`, and add the secrets to enable automatic deployment."
             } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Manual deploy requested but required secrets are missing: ${missing[*]}" >&2
+              exit 1
+            fi
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
@@ -79,7 +84,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
-      - name: Resolve target image tag
+      - name: Resolve & validate target image tag
         id: target
         if: steps.preflight.outputs.ready == 'true'
         env:
@@ -89,8 +94,13 @@ jobs:
           if [ -n "$INPUT_TAG" ]; then
             tag="$INPUT_TAG"
           else
-            short_sha="$(git rev-parse --short=7 HEAD)"
-            tag="sha-${short_sha}"
+            # Fixed 7-character slice matches docker/metadata-action `type=sha,format=short`.
+            full_sha="$(git rev-parse HEAD)"
+            tag="sha-${full_sha:0:7}"
+          fi
+          if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid image_tag (allowed: [A-Za-z0-9._-]+): ${tag}" >&2
+            exit 1
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "Deploying image tag: ${tag}"
@@ -99,22 +109,21 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         env:
           KUBECONFIG_CI_B64: ${{ secrets.KUBECONFIG_CI_B64 }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
           printf '%s' "$KUBECONFIG_CI_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
 
+          # Pass service-token credentials via env vars so secrets never appear in process argv.
           docker run -d --name cf-k8s-tunnel --network host \
-            -e CF_ACCESS_CLIENT_ID \
-            -e CF_ACCESS_CLIENT_SECRET \
+            -e TUNNEL_SERVICE_TOKEN_ID \
+            -e TUNNEL_SERVICE_TOKEN_SECRET \
             "$CLOUDFLARED_IMAGE" \
             access tcp \
             --hostname "$K8S_TUNNEL_HOST" \
-            --url 127.0.0.1:16443 \
-            --service-token-id "$CF_ACCESS_CLIENT_ID" \
-            --service-token-secret "$CF_ACCESS_CLIENT_SECRET"
+            --url 127.0.0.1:16443
 
           for _ in $(seq 1 30); do
             if bash -c '</dev/tcp/127.0.0.1/16443' 2>/dev/null; then
@@ -127,18 +136,25 @@ jobs:
           docker logs cf-k8s-tunnel >&2 || true
           exit 1
 
-      - name: Record current Helm revision for rollback safety
+      - name: Record last deployed Helm revision for rollback safety
         id: prev
         if: steps.preflight.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          rev="$(docker run --rm --network host \
+          out=""
+          if out="$(docker run --rm --network host \
             -v "$RUNNER_TEMP/kubeconfig:/kubeconfig:ro" \
             -e KUBECONFIG=/kubeconfig \
-            "$HELM_IMAGE" history "$HELM_RELEASE" -n "$HELM_NAMESPACE" --max 1 -o json 2>/dev/null \
-            | jq -r '.[0].revision // empty' || true)"
+            "$HELM_IMAGE" history "$HELM_RELEASE" -n "$HELM_NAMESPACE" -o json 2>&1)"; then
+            rev="$(printf '%s' "$out" | jq -r '[.[] | select(.status == "deployed")] | last | .revision // empty')"
+          elif printf '%s' "$out" | grep -qi 'release: not found'; then
+            rev=""
+          else
+            echo "Failed to query Helm release history: ${out}" >&2
+            exit 1
+          fi
           echo "revision=${rev}" >> "$GITHUB_OUTPUT"
-          echo "Previous Helm revision: ${rev:-none}"
+          echo "Last deployed Helm revision: ${rev:-none}"
 
       - name: Helm upgrade (--atomic --wait)
         id: deploy
@@ -161,7 +177,7 @@ jobs:
             "$HELM_IMAGE" upgrade --install "$HELM_RELEASE" /deploy/helm/euroclear-instant \
             -n "$HELM_NAMESPACE" \
             -f /deploy/helm/euroclear-instant/values-prod.yaml \
-            --set "global.imageTag=${IMAGE_TAG}" \
+            --set-string "global.imageTag=${IMAGE_TAG}" \
             "${extra_args[@]}"
 
       - name: Run production Hurl smoke tests

@@ -57,7 +57,8 @@ jobs:
         run: |
           set -euo pipefail
           owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          short_sha="$(git rev-parse --short=7 HEAD)"
+          # Fixed 7-character slice matches docker/metadata-action `type=sha,format=short`.
+          short_sha="${GITHUB_SHA:0:7}"
           version="${GITHUB_REF_NAME#v}"
           if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
             version="sha-${short_sha}"
@@ -94,6 +95,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: local-scan/${{ matrix.name }}:scan
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             ${{ matrix.build_args }}
             VERSION=${{ steps.info.outputs.version }}
@@ -117,6 +119,7 @@ jobs:
           format: spdx-json
           output-file: sbom-${{ matrix.name }}.spdx.json
           upload-artifact: false
+          upload-release-assets: false
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -143,11 +146,12 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Sign image digest keyless with Cosign
+      - name: Sign image digest & attest SPDX SBOM keyless with Cosign
         env:
-          COSIGN_YES: "true"
           IMAGE_REF: ${{ steps.info.outputs.image }}@${{ steps.push.outputs.digest }}
+          SBOM_FILE: sbom-${{ matrix.name }}.spdx.json
         shell: bash
         run: |
           set -euo pipefail
           cosign sign --yes "$IMAGE_REF"
+          cosign attest --yes --predicate "$SBOM_FILE" --type spdxjson "$IMAGE_REF"

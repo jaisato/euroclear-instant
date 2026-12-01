@@ -17,8 +17,14 @@ jobs:
   release-please:
     name: Release Please
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
+      # Configure repository secret `RELEASE_PLEASE_TOKEN` (fine-grained PAT or GitHub App token
+      # with contents:write + pull-requests:write) so Release PRs automatically trigger `ci-ok` /
+      # `pr-title` checks and pushed `v*.*.*` tags trigger `.github/workflows/images.yml`.
+      # Falls back to `github.token` when the secret is not yet provisioned.
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
