@@ -15,7 +15,7 @@ use crate::{
         DirectoryError, PayeeDirectory, SimulatedDirectory, normalize_and_validate_bic,
         normalize_and_validate_iban, psp_routing_key,
     },
-    telemetry::{SpanExport, TraceContext, VopMetrics, export_span_otlp, unix_time_nanos},
+    telemetry::{OtlpSpanExporter, SpanExportOwned, TraceContext, VopMetrics, unix_time_nanos},
 };
 use axum::{
     Json, Router,
@@ -166,7 +166,7 @@ struct AppState {
     directory: Arc<dyn PayeeDirectory>,
     circuits: PspCircuitRegistry,
     metrics: Arc<VopMetrics>,
-    otlp_endpoint: Option<Arc<str>>,
+    otlp_exporter: Option<OtlpSpanExporter>,
 }
 
 /// Builds the HTTP router with default embedded rules, simulated European PSP
@@ -213,7 +213,7 @@ pub fn app_with_telemetry(
                 directory,
                 circuits: PspCircuitRegistry::new(cb_cfg),
                 metrics: Arc::new(VopMetrics::default()),
-                otlp_endpoint: otlp_endpoint.map(Arc::from),
+                otlp_exporter: otlp_endpoint.and_then(OtlpSpanExporter::spawn),
             }),
         REQUEST_TIMEOUT,
     )
@@ -428,30 +428,16 @@ async fn verify_traced(
         .metrics
         .record(body.outcome, body.degraded, body.latency_us);
 
-    if let Some(endpoint) = state.otlp_endpoint.clone() {
-        let end_ns = unix_time_nanos();
-        let env = state.environment.clone();
-        let outcome_str = body.outcome.to_string();
-        let degraded = body.degraded;
-        let export_ctx = trace_ctx.clone();
-        tokio::spawn(async move {
-            if let Err(err) = export_span_otlp(
-                &endpoint,
-                SpanExport {
-                    service_name: SERVICE_NAME,
-                    environment: &env,
-                    ctx: &export_ctx,
-                    span_name: "vop.verify",
-                    start_ns,
-                    end_ns,
-                    outcome: &outcome_str,
-                    degraded,
-                },
-            )
-            .await
-            {
-                tracing::debug!(%err, "otlp span export skipped");
-            }
+    if let Some(exporter) = &state.otlp_exporter {
+        exporter.enqueue(SpanExportOwned {
+            service_name: SERVICE_NAME,
+            environment: state.environment.clone(),
+            ctx: trace_ctx.clone(),
+            span_name: "vop.verify",
+            start_ns,
+            end_ns: unix_time_nanos(),
+            outcome: body.outcome.to_string(),
+            degraded: body.degraded,
         });
     }
 
@@ -1195,7 +1181,9 @@ mod tests {
         let m_bytes = m_resp.into_body().collect().await.expect("body").to_bytes();
         let m_text = String::from_utf8(m_bytes.to_vec()).expect("utf8");
         assert!(
-            m_text.contains("euroclear_vop_outcomes_total{outcome=\"MTCH\",degraded=\"false\"} 1")
+            m_text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"MTCH\",degraded=\"false\"} 1"
+            )
         );
     }
 }

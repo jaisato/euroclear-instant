@@ -21,6 +21,7 @@ func (h traceHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		r = r.Clone()
 		r.AddAttrs(
 			slog.String("trace_id", sc.TraceID().String()),
 			slog.String("span_id", sc.SpanID().String()),

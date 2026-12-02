@@ -52,6 +52,9 @@ pub enum ConfigError {
     /// `VOP_CALL_TIMEOUT` must be strictly shorter than the outer HTTP request timeout.
     #[error("invalid VOP_CALL_TIMEOUT {0:?}: must be less than REQUEST_TIMEOUT ({1:?})")]
     CallTimeoutTooLong(Duration, Duration),
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT` is not a valid plain `http://host[:port][/path]` URI.
+    #[error("invalid OTEL_EXPORTER_OTLP_ENDPOINT {0:?}: expected http://host[:port][/path]")]
+    InvalidOtlpEndpoint(String),
 }
 
 impl Config {
@@ -94,12 +97,21 @@ impl Config {
             },
         };
 
+        let otlp_endpoint = match value("OTEL_EXPORTER_OTLP_ENDPOINT") {
+            None => None,
+            Some(raw) => {
+                crate::telemetry::validate_otlp_endpoint(&raw)
+                    .map_err(|_| ConfigError::InvalidOtlpEndpoint(raw.clone()))?;
+                Some(raw)
+            }
+        };
+
         Ok(Self {
             listen_addr,
             environment: value("APP_ENV").unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned()),
             shutdown_timeout,
             rules_path: value("VOP_RULES_PATH").map(PathBuf::from),
-            otlp_endpoint: value("OTEL_EXPORTER_OTLP_ENDPOINT"),
+            otlp_endpoint,
             circuit_breaker: CircuitBreakerConfig {
                 failure_threshold,
                 open_cooldown,
@@ -234,6 +246,17 @@ mod tests {
             let err =
                 Config::from_env(source(&[("VOP_CB_FAILURE_THRESHOLD", bad)])).expect_err(bad);
             assert_eq!(err, ConfigError::InvalidFailureThreshold(bad.into()));
+        }
+        for bad in [
+            "https://otel-lgtm:4318",
+            "http://user:pass@otel-lgtm:4318",
+            "http://otel-lgtm:4318?foo=bar",
+            "http://otel-lgtm:4318#frag",
+            "not-a-uri",
+        ] {
+            let err =
+                Config::from_env(source(&[("OTEL_EXPORTER_OTLP_ENDPOINT", bad)])).expect_err(bad);
+            assert_eq!(err, ConfigError::InvalidOtlpEndpoint(bad.into()));
         }
     }
 }

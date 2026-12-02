@@ -32,22 +32,22 @@
         {
           "refId": "A",
           "legendFormat": "p50",
-          "expr": "histogram_quantile(0.50, sum(rate(euroclear_payment_duration_seconds[5m])))"
+          "expr": "histogram_quantile(0.50, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
         },
         {
           "refId": "B",
           "legendFormat": "p95",
-          "expr": "histogram_quantile(0.95, sum(rate(euroclear_payment_duration_seconds[5m])))"
+          "expr": "histogram_quantile(0.95, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
         },
         {
           "refId": "C",
           "legendFormat": "p99",
-          "expr": "histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds[5m])))"
+          "expr": "histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
         },
         {
           "refId": "D",
           "legendFormat": "p99.9",
-          "expr": "histogram_quantile(0.999, sum(rate(euroclear_payment_duration_seconds[5m])))"
+          "expr": "histogram_quantile(0.999, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
         }
       ]
     },

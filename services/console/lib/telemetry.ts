@@ -10,6 +10,8 @@
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 const ZERO_TRACE_ID = "00000000000000000000000000000000";
 const ZERO_SPAN_ID = "0000000000000000";
+const UUID_SEGMENT_RE =
+  /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi;
 
 export type SpanContext = {
   traceId: string;
@@ -25,24 +27,41 @@ function randomHex(bytes: number): string {
   return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Validates a strict W3C version-00 traceparent (rejecting all-zero trace/parent IDs). */
+export function parseValidTraceparent(raw?: string | null): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const match = TRACEPARENT_RE.exec(trimmed);
+  if (!match || match[1] === ZERO_TRACE_ID || match[2] === ZERO_SPAN_ID) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/** Normalizes high-cardinality UUID path segments to `:id` for span names. */
+export function normalizeSpanPath(rawPath: string): string {
+  const clean = rawPath.split("?")[0] ?? rawPath;
+  return clean.replace(UUID_SEGMENT_RE, "/:id");
+}
+
 /** Parses a W3C traceparent header or starts a fresh root trace context. */
 export function startChildSpanContext(incoming?: string): SpanContext {
   const spanId = randomHex(8);
-  const trimmed = incoming?.trim();
-  if (trimmed) {
-    const match = TRACEPARENT_RE.exec(trimmed);
-    if (match && match[1] !== ZERO_TRACE_ID && match[2] !== ZERO_SPAN_ID) {
-      const traceId = match[1]!;
-      const parentSpanId = match[2]!;
-      const traceFlags = match[3]!;
-      return {
-        traceId,
-        parentSpanId,
-        spanId,
-        traceFlags,
-        traceparent: `00-${traceId}-${spanId}-${traceFlags}`,
-      };
-    }
+  const valid = parseValidTraceparent(incoming);
+  if (valid) {
+    const match = TRACEPARENT_RE.exec(valid)!;
+    const traceId = match[1]!;
+    const parentSpanId = match[2]!;
+    const traceFlags = match[3]!;
+    return {
+      traceId,
+      parentSpanId,
+      spanId,
+      traceFlags,
+      traceparent: `00-${traceId}-${spanId}-${traceFlags}`,
+    };
   }
   const traceId = randomHex(16);
   const traceFlags = "01";
@@ -62,6 +81,7 @@ export type OtlpSpanInput = {
   statusCode: number;
   startMs: number;
   endMs: number;
+  error?: boolean;
 };
 
 /**
@@ -72,8 +92,22 @@ export async function exportBffSpan(
   input: OtlpSpanInput,
   endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
 ): Promise<boolean> {
-  const base = endpoint?.trim().replace(/\/+$/, "");
-  if (!base || (!base.startsWith("http://") && !base.startsWith("https://"))) {
+  if ((Number.parseInt(input.span.traceFlags, 16) & 1) === 0) {
+    return false;
+  }
+  const rawBase = endpoint?.trim();
+  if (!rawBase) {
+    return false;
+  }
+  let tracesUrl: string;
+  try {
+    const parsed = new URL(rawBase);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    tracesUrl = `${parsed.origin}${basePath}/v1/traces`;
+  } catch {
     return false;
   }
 
@@ -92,6 +126,9 @@ export async function exportBffSpan(
   };
   if (input.span.parentSpanId) {
     otlpSpan.parentSpanId = input.span.parentSpanId;
+  }
+  if (input.error || input.statusCode >= 500) {
+    otlpSpan.status = { code: 2 }; // STATUS_CODE_ERROR
   }
 
   const payload = {
@@ -117,13 +154,15 @@ export async function exportBffSpan(
   };
 
   try {
-    const res = await fetch(`${base}/v1/traces`, {
+    const res = await fetch(tracesUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(1_000),
     });
+    await res.body?.cancel();
     return res.ok;
   } catch {
     return false;

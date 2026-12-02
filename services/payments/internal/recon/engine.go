@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/banksim"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
@@ -76,6 +77,8 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 	startedAt := e.now()
 	stmt, err := e.fetcher.FetchStatement(ctx)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		e.recordFailedRun(ctx, startedAt, err)
 		telemetry.RecordReconciliationRun(ctx, "failed", 0, e.now().Sub(startedAt))
 		return Report{}, fmt.Errorf("%w: %w", ErrStatementFetch, err)
@@ -83,6 +86,8 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 
 	pos, ledgerRows, err := e.snapshotState(ctx, true)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Report{}, err
 	}
 
@@ -94,6 +99,8 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 	run, breaks := reconcile(runID, startedAt, completedAt, ledgerRows, stmt, pos)
 
 	if err := e.persistRun(ctx, run, breaks); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Report{}, err
 	}
 	telemetry.RecordReconciliationRun(ctx, run.Status, run.BreakCount, completedAt.Sub(startedAt))

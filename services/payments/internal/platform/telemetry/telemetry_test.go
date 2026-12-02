@@ -144,6 +144,12 @@ func TestHTTPMiddlewareWrapTransportAndTemporalInterceptor(t *testing.T) {
 	mux.HandleFunc("/v1/work", func(w http.ResponseWriter, r *http.Request) {
 		receivedTraceID = trace.SpanContextFromContext(r.Context()).TraceID().String()
 		w.WriteHeader(http.StatusCreated)
+		w.WriteHeader(http.StatusOK) // second WriteHeader is ignored
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/v1/cancel", func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.Flush() // exercises Unwrap()
 	})
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -169,6 +175,19 @@ func TestHTTPMiddlewareWrapTransportAndTemporalInterceptor(t *testing.T) {
 	if receivedTraceID != wantTraceID {
 		t.Fatalf("downstream trace_id = %q, want %q", receivedTraceID, wantTraceID)
 	}
+
+	// Exercise Unwrap() and cancelled-context 499 status path.
+	cancelResp, err := http.Get(srv.URL + "/v1/cancel")
+	if err != nil {
+		t.Fatalf("cancel req: %v", err)
+	}
+	_ = cancelResp.Body.Close()
+
+	// Exercise cancelled context without explicit WriteHeader.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelReq := httptest.NewRequest(http.MethodGet, "/v1/no-write", nil).WithContext(cancelledCtx)
+	telemetry.HTTPMiddleware("payments-api")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), cancelReq)
 
 	// Probe paths remain reachable and do not fail.
 	probeResp, err := http.Get(srv.URL + "/livez")
@@ -202,10 +221,11 @@ func TestDomainMetricsRecordExponentialHistogramsAndCounters(t *testing.T) {
 	telemetry.RecordVoPOutcome(ctx, "NOAP", true, 510*time.Millisecond)
 	telemetry.RecordFraudAlert(ctx, "VEL_COUNT_5M", "high")
 	telemetry.RecordReconciliationRun(ctx, "breaks_found", 2, 35*time.Millisecond)
+	telemetry.RecordHTTPRequest(ctx, "payments-api", "GET", 102, 1*time.Millisecond)
 	telemetry.RecordHTTPRequest(ctx, "payments-api", "POST", 201, 12*time.Millisecond)
 	telemetry.RecordHTTPRequest(ctx, "payments-api", "GET", 304, 1*time.Millisecond)
 	telemetry.RecordHTTPRequest(ctx, "payments-api", "POST", 422, 2*time.Millisecond)
-	telemetry.RecordHTTPRequest(ctx, "payments-api", "GET", 503, 9*time.Millisecond)
+	telemetry.RecordHTTPRequest(ctx, "payments-api", "PURGE", 503, 9*time.Millisecond)
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &rm); err != nil {

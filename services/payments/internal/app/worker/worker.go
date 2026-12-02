@@ -59,13 +59,12 @@ func DefaultDialer(opts client.Options) (client.Client, RunnerFactory, error) {
 		return nil, nil, err
 	}
 	return c, func(cli client.Client, queue string, stopTimeout time.Duration) Runner {
-		wOpts := sdkworker.Options{
+		// sdkworker.New automatically inherits ClientInterceptors that also implement
+		// WorkerInterceptor (including telemetry.TemporalInterceptor), so registering
+		// it again here would stack duplicate tracing spans.
+		return sdkworker.New(cli, queue, sdkworker.Options{
 			WorkerStopTimeout: stopTimeout,
-		}
-		if ic, icErr := telemetry.TemporalInterceptor(); icErr == nil && ic != nil {
-			wOpts.Interceptors = []interceptor.WorkerInterceptor{ic}
-		}
-		return sdkworker.New(cli, queue, wOpts)
+		})
 	}, nil
 }
 

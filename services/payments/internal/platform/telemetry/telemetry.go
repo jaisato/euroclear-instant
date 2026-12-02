@@ -76,18 +76,12 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 			return nil, fmt.Errorf("telemetry: invalid OTLP endpoint %q", endpoint)
 		}
 
-		tOpts := []otlptracehttp.Option{otlptracehttp.WithEndpoint(u.Host)}
-		mOpts := []otlpmetrichttp.Option{otlpmetrichttp.WithEndpoint(u.Host)}
-		if u.Scheme == "http" {
-			tOpts = append(tOpts, otlptracehttp.WithInsecure())
-			mOpts = append(mOpts, otlpmetrichttp.WithInsecure())
-		}
-
-		traceExp, err := otlptracehttp.New(ctx, tOpts...)
+		baseURL := strings.TrimRight(endpoint, "/")
+		traceExp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(baseURL+"/v1/traces"))
 		if err != nil {
 			return nil, fmt.Errorf("telemetry: init OTLP trace exporter: %w", err)
 		}
-		metricExp, err := otlpmetrichttp.New(ctx, mOpts...)
+		metricExp, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(baseURL+"/v1/metrics"))
 		if err != nil {
 			_ = traceExp.Shutdown(ctx)
 			return nil, fmt.Errorf("telemetry: init OTLP metric exporter: %w", err)
@@ -188,7 +182,11 @@ func HTTPMiddleware(serviceName string) func(http.Handler) http.Handler {
 				rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 				next.ServeHTTP(rec, r)
 				if !isProbePath(r.URL.Path) {
-					RecordHTTPRequest(r.Context(), serviceName, r.Method, rec.status, time.Since(start))
+					status := rec.status
+					if !rec.wroteHeader && r.Context().Err() != nil {
+						status = 499
+					}
+					RecordHTTPRequest(r.Context(), serviceName, r.Method, status, time.Since(start))
 				}
 			}),
 			serviceName,
@@ -218,10 +216,25 @@ func isProbePath(path string) bool {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
+	if !r.wroteHeader {
+		r.status = code
+		r.wroteHeader = true
+	}
 	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if !r.wroteHeader {
+		r.wroteHeader = true
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }

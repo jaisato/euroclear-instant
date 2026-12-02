@@ -29,6 +29,12 @@ data:
               scrape_interval: 15s
               static_configs:
                 - targets: ["cloudflared-metrics.cloudflare.svc.cluster.local:2000"]
+            - job_name: cnpg
+              scrape_interval: 30s
+              static_configs:
+                - targets: ["euroclear-pg-rw.data.svc.cluster.local:9187"]
+                  labels:
+                    cluster: euroclear-pg
 
     processors:
       memory_limiter:
@@ -173,6 +179,7 @@ spec:
       app.kubernetes.io/name: otel-collector
   policyTypes:
     - Ingress
+    - Egress
   ingress:
     - from:
         - namespaceSelector:
@@ -183,3 +190,44 @@ spec:
           port: 4317
         - protocol: TCP
           port: 4318
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-lgtm
+      ports:
+        - protocol: TCP
+          port: 4318
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: euroclear
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vop-service
+      ports:
+        - protocol: TCP
+          port: 8081
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cloudflare
+      ports:
+        - protocol: TCP
+          port: 2000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: data
+      ports:
+        - protocol: TCP
+          port: 9187

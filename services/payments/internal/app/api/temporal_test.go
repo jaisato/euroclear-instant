@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -14,11 +15,17 @@ import (
 
 type stubTemporalClient struct {
 	client.Client
-	closed bool
+	closed  bool
+	checked bool
 }
 
 func (s *stubTemporalClient) Close() {
 	s.closed = true
+}
+
+func (s *stubTemporalClient) CheckHealth(_ context.Context, _ *client.CheckHealthRequest) (*client.CheckHealthResponse, error) {
+	s.checked = true
+	return &client.CheckHealthResponse{}, nil
 }
 
 func TestRunWiresTemporalClientAndClosesOnShutdown(t *testing.T) {
@@ -58,12 +65,25 @@ func TestRunWiresTemporalClientAndClosesOnShutdown(t *testing.T) {
 		})
 	}()
 
+	var addr string
 	select {
-	case <-addrCh:
+	case addr = <-addrCh:
 	case err := <-done:
 		t.Fatalf("Run exited before listening: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for listener")
+	}
+
+	resp, err := http.Get("http://" + addr + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /readyz status = %d, want 200", resp.StatusCode)
+	}
+	if !stub.checked {
+		t.Fatal("expected Temporal readiness CheckHealth call")
 	}
 
 	cancel()

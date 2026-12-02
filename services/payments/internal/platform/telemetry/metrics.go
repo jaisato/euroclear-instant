@@ -144,11 +144,14 @@ func RecordReconciliationRun(ctx context.Context, status string, breaks int, dur
 	}
 }
 
-// RecordHTTPRequest records HTTP request count and duration using bounded status classes.
+// RecordHTTPRequest records HTTP request count and duration using bounded method
+// and status-class labels to prevent cardinality explosion.
 func RecordHTTPRequest(ctx context.Context, service, method string, statusCode int, duration time.Duration) {
 	di := instruments()
 	statusClass := "5xx"
 	switch {
+	case statusCode >= 100 && statusCode < 200:
+		statusClass = "1xx"
 	case statusCode >= 200 && statusCode < 300:
 		statusClass = "2xx"
 	case statusCode >= 300 && statusCode < 400:
@@ -158,11 +161,20 @@ func RecordHTTPRequest(ctx context.Context, service, method string, statusCode i
 	}
 	attrs := metric.WithAttributes(
 		attribute.String("service", service),
-		attribute.String("method", method),
+		attribute.String("method", canonicalHTTPMethod(method)),
 		attribute.String("status_class", statusClass),
 	)
 	di.httpRequests.Add(ctx, 1, attrs)
 	if duration >= 0 {
 		di.httpDuration.Record(ctx, duration.Seconds(), attrs)
+	}
+}
+
+func canonicalHTTPMethod(method string) string {
+	switch method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return method
+	default:
+		return "_OTHER"
 	}
 }

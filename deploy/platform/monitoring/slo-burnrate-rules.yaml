@@ -1,5 +1,5 @@
 # Google SRE Multi-Window Multi-Burn-Rate SLO recording and alerting rules.
-# SLO Target: 99.9% HTTP API availability (error budget = 0.001 / 43.2m per 30d)
+# SLO Target: 99.9% payments-api HTTP availability (error budget = 0.001 / 43.2m per 30d)
 #             and 100% SEPA Instant resolution under the 10-second EPC SLA.
 apiVersion: v1
 kind: ConfigMap
@@ -17,32 +17,32 @@ data:
         rules:
           - record: euroclear:http_5xx_error:ratio_rate5m
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[5m])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[5m])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[5m])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[5m])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate30m
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[30m])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[30m])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[30m])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[30m])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate1h
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[1h])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[1h])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[1h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[1h])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate2h
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[2h])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[2h])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[2h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[2h])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate6h
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[6h])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[6h])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[6h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[6h])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate24h
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[24h])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[24h])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[24h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[24h])), 1e-6)
           - record: euroclear:http_5xx_error:ratio_rate3d
             expr: |
-              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[3d])) or vector(0))
-              / clamp_min(sum(rate(euroclear_http_requests_total[3d])), 1e-6)
+              (sum(rate(euroclear_http_requests_total{service="payments-api",status_class="5xx"}[3d])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total{service="payments-api"}[3d])), 1e-6)
 
       - name: euroclear.slo.burnrate.alerts
         interval: 30s
@@ -52,10 +52,11 @@ data:
             expr: |
               euroclear:http_5xx_error:ratio_rate1h > (14.4 * 0.001)
               and euroclear:http_5xx_error:ratio_rate5m > (14.4 * 0.001)
-              and sum(increase(euroclear_http_requests_total[5m])) >= 20
+              and sum(increase(euroclear_http_requests_total{service="payments-api"}[5m])) >= 20
             for: 2m
             labels:
               severity: critical
+              service: payments-api
               slo: availability
               burn: fast
             annotations:
@@ -68,10 +69,11 @@ data:
             expr: |
               euroclear:http_5xx_error:ratio_rate6h > (6 * 0.001)
               and euroclear:http_5xx_error:ratio_rate30m > (6 * 0.001)
-              and sum(increase(euroclear_http_requests_total[30m])) >= 50
+              and sum(increase(euroclear_http_requests_total{service="payments-api"}[30m])) >= 50
             for: 5m
             labels:
               severity: critical
+              service: payments-api
               slo: availability
               burn: medium
             annotations:
@@ -84,9 +86,11 @@ data:
             expr: |
               euroclear:http_5xx_error:ratio_rate24h > (3 * 0.001)
               and euroclear:http_5xx_error:ratio_rate2h > (3 * 0.001)
+              and sum(increase(euroclear_http_requests_total{service="payments-api"}[2h])) >= 100
             for: 15m
             labels:
               severity: warning
+              service: payments-api
               slo: availability
               burn: slow
             annotations:
@@ -99,9 +103,11 @@ data:
             expr: |
               euroclear:http_5xx_error:ratio_rate3d > 0.001
               and euroclear:http_5xx_error:ratio_rate6h > 0.001
+              and sum(increase(euroclear_http_requests_total{service="payments-api"}[6h])) >= 200
             for: 30m
             labels:
               severity: warning
+              service: payments-api
               slo: availability
               burn: low
             annotations:

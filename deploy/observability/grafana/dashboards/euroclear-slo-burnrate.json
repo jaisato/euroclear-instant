@@ -32,7 +32,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "1 - euroclear:http_5xx_error:ratio_rate30m"
+          "expr": "1 - (euroclear:http_5xx_error:ratio_rate30m or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[30m])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[30m])), 1e-6)))"
         }
       ]
     },
@@ -60,17 +60,17 @@
         {
           "refId": "A",
           "legendFormat": "5m burn rate (page > 14.4x)",
-          "expr": "euroclear:http_5xx_error:ratio_rate5m / 0.001"
+          "expr": "(euroclear:http_5xx_error:ratio_rate5m or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[5m])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[5m])), 1e-6))) / 0.001"
         },
         {
           "refId": "B",
           "legendFormat": "1h burn rate (page > 14.4x)",
-          "expr": "euroclear:http_5xx_error:ratio_rate1h / 0.001"
+          "expr": "(euroclear:http_5xx_error:ratio_rate1h or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[1h])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[1h])), 1e-6))) / 0.001"
         },
         {
           "refId": "C",
           "legendFormat": "6h burn rate (page > 6x)",
-          "expr": "euroclear:http_5xx_error:ratio_rate6h / 0.001"
+          "expr": "(euroclear:http_5xx_error:ratio_rate6h or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[6h])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[6h])), 1e-6))) / 0.001"
         }
       ]
     },

@@ -143,6 +143,10 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 			defer tClient.Close()
 			deps.Starter = workflow.NewStarter(tClient, cfg.TemporalTaskQueue)
 			deps.SettlementAccountID = settlementID
+			deps.Checkers = append(deps.Checkers, health.NewChecker("temporal", func(hctx context.Context) error {
+				_, hErr := tClient.CheckHealth(hctx, &client.CheckHealthRequest{})
+				return hErr
+			}))
 		}
 	}
 
@@ -187,8 +191,8 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.Recoverer)
 	r.Use(telemetry.HTTPMiddleware(cfg.ServiceName))
+	r.Use(middleware.Recoverer)
 
 	healthMux := http.NewServeMux()
 	health.NewHandler(2*time.Second, logger, deps.Checkers...).Register(healthMux)
@@ -333,16 +337,12 @@ func (h *paymentHandlers) createAccount(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *paymentHandlers) createPayment(w http.ResponseWriter, r *http.Request) {
-	started := time.Now()
 	var req payments.CreateRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 
-	traceParent := strings.TrimSpace(r.Header.Get("traceparent"))
-	if traceParent == "" {
-		traceParent = telemetry.TraceParentFromContext(r.Context())
-	}
+	traceParent := telemetry.TraceParentFromContext(r.Context())
 
 	res, err := h.svc.Initiate(r.Context(), r.Header.Get("Idempotency-Key"), traceParent, req)
 	if err != nil {
@@ -350,7 +350,7 @@ func (h *paymentHandlers) createPayment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !res.Replay {
-		telemetry.RecordPaymentOutcome(r.Context(), string(payments.StatusReserved), time.Since(started))
+		telemetry.RecordPaymentOutcome(r.Context(), string(payments.StatusReserved), -1)
 		if h.starter != nil && res.Payment != nil && res.Debtor != nil {
 			wfIn := workflow.PaymentInput{
 				PaymentID:           res.Payment.ID,
@@ -369,7 +369,9 @@ func (h *paymentHandlers) createPayment(w http.ResponseWriter, r *http.Request) 
 				RemittanceInfo:      res.Payment.RemittanceInfo,
 				TraceParent:         traceParent,
 			}
-			if _, startErr := h.starter.StartPayment(r.Context(), wfIn); startErr != nil {
+			startCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if _, startErr := h.starter.StartPayment(startCtx, wfIn); startErr != nil {
 				h.logger.ErrorContext(r.Context(), "failed to launch payment workflow",
 					"payment_id", res.Payment.ID, "error", startErr)
 			}

@@ -1,8 +1,8 @@
-//! OpenTelemetry W3C `traceparent` propagation, OTLP/HTTP span export, and
-//! Prometheus metrics (`GET /metrics`) for `vop-service`.
+//! OpenTelemetry W3C `traceparent` propagation, bounded OTLP/HTTP span export,
+//! and Prometheus metrics (`GET /metrics`) for `vop-service`.
 
-use http::{HeaderMap, Request};
-use http_body_util::Full;
+use http::{HeaderMap, Request, Uri};
+use http_body_util::{BodyExt as _, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use std::{
@@ -10,13 +10,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::net::TcpStream;
+use tokio::{net::TcpStream, sync::mpsc};
 use uuid::Uuid;
 use vop_core::MatchOutcome;
 
 const OTLP_EXPORT_TIMEOUT: Duration = Duration::from_secs(1);
+const OTLP_QUEUE_CAPACITY: usize = 256;
 
-/// Upper latency bounds (in seconds) for `euroclear_vop_duration_seconds`.
+/// Upper latency bounds (in seconds) for `euroclear_vop_service_duration_seconds`.
 const DURATION_BUCKETS_SECS: [f64; 8] = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5];
 
 /// Parsed W3C Trace Context for a single incoming request.
@@ -59,6 +60,12 @@ impl TraceContext {
     #[must_use]
     pub fn to_header_value(&self) -> String {
         format!("00-{}-{}-{}", self.trace_id, self.span_id, self.trace_flags)
+    }
+
+    /// Returns `true` when the W3C sampled flag (LSB of `trace_flags`) is set.
+    #[must_use]
+    pub fn is_sampled(&self) -> bool {
+        (u8::from_str_radix(&self.trace_flags, 16).unwrap_or(0) & 1) == 1
     }
 }
 
@@ -106,6 +113,10 @@ fn random_span_id() -> String {
 }
 
 /// Lock-free Prometheus metrics registry for `vop-service`.
+///
+/// Uses `euroclear_vop_service_*` metric names so `payments-api` remains the
+/// single authoritative emitter of `euroclear_vop_outcomes_total` and
+/// `euroclear_vop_duration_seconds` (including caller-side fail-open degradations).
 #[derive(Debug, Default)]
 pub struct VopMetrics {
     mtch: AtomicU64,
@@ -115,7 +126,6 @@ pub struct VopMetrics {
     noap_degraded: AtomicU64,
     duration_buckets: [AtomicU64; 9],
     duration_sum_us: AtomicU64,
-    duration_count: AtomicU64,
 }
 
 impl VopMetrics {
@@ -137,67 +147,126 @@ impl VopMetrics {
         self.duration_buckets[idx].fetch_add(1, Ordering::Relaxed);
         self.duration_sum_us
             .fetch_add(latency_us, Ordering::Relaxed);
-        self.duration_count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Renders metrics in Prometheus 0.0.4 text exposition format.
     #[must_use]
     pub fn render_prometheus(&self) -> String {
         let mut out = String::with_capacity(1024);
-        out.push_str("# HELP euroclear_vop_outcomes_total Total EPC VoP checks by outcome and degradation flag.\n");
-        out.push_str("# TYPE euroclear_vop_outcomes_total counter\n");
+        out.push_str("# HELP euroclear_vop_service_checks_total Total EPC VoP checks handled by vop-service.\n");
+        out.push_str("# TYPE euroclear_vop_service_checks_total counter\n");
         let _ = writeln!(
             out,
-            "euroclear_vop_outcomes_total{{outcome=\"MTCH\",degraded=\"false\"}} {}",
+            "euroclear_vop_service_checks_total{{outcome=\"MTCH\",degraded=\"false\"}} {}",
             self.mtch.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "euroclear_vop_outcomes_total{{outcome=\"CMTC\",degraded=\"false\"}} {}",
+            "euroclear_vop_service_checks_total{{outcome=\"CMTC\",degraded=\"false\"}} {}",
             self.cmtc.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "euroclear_vop_outcomes_total{{outcome=\"NMTC\",degraded=\"false\"}} {}",
+            "euroclear_vop_service_checks_total{{outcome=\"NMTC\",degraded=\"false\"}} {}",
             self.nmtc.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "euroclear_vop_outcomes_total{{outcome=\"NOAP\",degraded=\"false\"}} {}",
+            "euroclear_vop_service_checks_total{{outcome=\"NOAP\",degraded=\"false\"}} {}",
             self.noap_normal.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "euroclear_vop_outcomes_total{{outcome=\"NOAP\",degraded=\"true\"}} {}",
+            "euroclear_vop_service_checks_total{{outcome=\"NOAP\",degraded=\"true\"}} {}",
             self.noap_degraded.load(Ordering::Relaxed)
         );
 
         out.push_str(
-            "# HELP euroclear_vop_duration_seconds EPC VoP verification duration in seconds.\n",
+            "# HELP euroclear_vop_service_duration_seconds EPC VoP server-side verification duration in seconds.\n",
         );
-        out.push_str("# TYPE euroclear_vop_duration_seconds histogram\n");
+        out.push_str("# TYPE euroclear_vop_service_duration_seconds histogram\n");
         let mut cumulative = 0_u64;
         for (i, le) in DURATION_BUCKETS_SECS.iter().enumerate() {
             cumulative += self.duration_buckets[i].load(Ordering::Relaxed);
             let _ = writeln!(
                 out,
-                "euroclear_vop_duration_seconds_bucket{{le=\"{le}\"}} {cumulative}"
+                "euroclear_vop_service_duration_seconds_bucket{{le=\"{le}\"}} {cumulative}"
             );
         }
         cumulative += self.duration_buckets[DURATION_BUCKETS_SECS.len()].load(Ordering::Relaxed);
         let _ = writeln!(
             out,
-            "euroclear_vop_duration_seconds_bucket{{le=\"+Inf\"}} {cumulative}"
+            "euroclear_vop_service_duration_seconds_bucket{{le=\"+Inf\"}} {cumulative}"
         );
         let sum_secs = self.duration_sum_us.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-        let _ = writeln!(out, "euroclear_vop_duration_seconds_sum {sum_secs:.6}");
         let _ = writeln!(
             out,
-            "euroclear_vop_duration_seconds_count {}",
-            self.duration_count.load(Ordering::Relaxed)
+            "euroclear_vop_service_duration_seconds_sum {sum_secs:.6}"
+        );
+        let _ = writeln!(
+            out,
+            "euroclear_vop_service_duration_seconds_count {cumulative}"
         );
         out
     }
+}
+
+/// Validated OTLP/HTTP endpoint target components.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtlpTarget {
+    /// TCP `host:port` address (brackets preserved for IPv6).
+    pub connect_addr: String,
+    /// HTTP `Host` header value.
+    pub host_header: String,
+    /// Normalized request path ending in `/v1/traces`.
+    pub traces_path: String,
+}
+
+/// Validates an OTLP/HTTP base endpoint (`http://host[:port][/base-path]`),
+/// rejecting non-HTTP schemes, userinfo, queries, fragments, and missing hosts.
+pub fn validate_otlp_endpoint(endpoint: &str) -> Result<OtlpTarget, String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() || trimmed.contains('#') {
+        return Err(format!("invalid OTLP endpoint: {endpoint}"));
+    }
+    let uri: Uri = trimmed
+        .parse()
+        .map_err(|e| format!("invalid OTLP endpoint {endpoint}: {e}"))?;
+    if uri.scheme_str() != Some("http") {
+        return Err(format!(
+            "unsupported OTLP endpoint scheme (expected http://): {endpoint}"
+        ));
+    }
+    if uri.query().is_some() {
+        return Err(format!(
+            "OTLP endpoint must not contain a query: {endpoint}"
+        ));
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| format!("missing host in OTLP endpoint: {endpoint}"))?;
+    if authority.as_str().contains('@') || authority.host().is_empty() {
+        return Err(format!("invalid host in OTLP endpoint: {endpoint}"));
+    }
+    let host = authority.host();
+    let (connect_addr, host_header) = match authority.port_u16() {
+        Some(port) => {
+            let hp = format!("{host}:{port}");
+            (hp.clone(), hp)
+        }
+        None => (format!("{host}:80"), host.to_owned()),
+    };
+    let base_path = uri.path().trim_end_matches('/');
+    let traces_path = if base_path.is_empty() {
+        "/v1/traces".to_owned()
+    } else {
+        format!("{base_path}/v1/traces")
+    };
+    Ok(OtlpTarget {
+        connect_addr,
+        host_header,
+        traces_path,
+    })
 }
 
 /// Parameters for exporting a single completed VoP span via OTLP/HTTP JSON.
@@ -221,10 +290,84 @@ pub struct SpanExport<'a> {
     pub degraded: bool,
 }
 
+/// Owned span payload queued onto [`OtlpSpanExporter`].
+#[derive(Debug, Clone)]
+pub struct SpanExportOwned {
+    /// Service name resource attribute.
+    pub service_name: &'static str,
+    /// Deployment environment resource attribute.
+    pub environment: String,
+    /// Active W3C trace/span context.
+    pub ctx: TraceContext,
+    /// Operation span name.
+    pub span_name: &'static str,
+    /// Span start timestamp (UNIX nanoseconds).
+    pub start_ns: u128,
+    /// Span end timestamp (UNIX nanoseconds).
+    pub end_ns: u128,
+    /// EPC VoP outcome code (`MTCH`, `CMTC`, `NMTC`, `NOAP`).
+    pub outcome: String,
+    /// Whether the lookup degraded to `NOAP` via timeout/circuit-breaker.
+    pub degraded: bool,
+}
+
+/// Bounded asynchronous OTLP/HTTP span exporter backed by a single worker task.
+/// Drops spans when full so collector slowness never causes unbounded task growth.
+#[derive(Clone, Debug)]
+pub struct OtlpSpanExporter {
+    tx: mpsc::Sender<SpanExportOwned>,
+}
+
+impl OtlpSpanExporter {
+    /// Spawns a single background exporter worker on the active Tokio runtime.
+    /// Returns `None` if `endpoint` is invalid or no Tokio runtime is active.
+    #[must_use]
+    pub fn spawn(endpoint: String) -> Option<Self> {
+        if validate_otlp_endpoint(&endpoint).is_err() {
+            return None;
+        }
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let (tx, mut rx) = mpsc::channel::<SpanExportOwned>(OTLP_QUEUE_CAPACITY);
+        handle.spawn(async move {
+            while let Some(item) = rx.recv().await {
+                if let Err(err) = export_span_otlp(
+                    &endpoint,
+                    SpanExport {
+                        service_name: item.service_name,
+                        environment: &item.environment,
+                        ctx: &item.ctx,
+                        span_name: item.span_name,
+                        start_ns: item.start_ns,
+                        end_ns: item.end_ns,
+                        outcome: &item.outcome,
+                        degraded: item.degraded,
+                    },
+                )
+                .await
+                {
+                    tracing::debug!(%err, "otlp span export skipped");
+                }
+            }
+        });
+        Some(Self { tx })
+    }
+
+    /// Non-blocking enqueue of a sampled span; drops silently if the queue is full.
+    pub fn enqueue(&self, span: SpanExportOwned) {
+        if !span.ctx.is_sampled() {
+            return;
+        }
+        let _ = self.tx.try_send(span);
+    }
+}
+
 /// Best-effort export of a single completed span in OTLP/HTTP JSON format
 /// (`POST <endpoint>/v1/traces`) over plain HTTP/1.1.
 pub async fn export_span_otlp(endpoint: &str, span_export: SpanExport<'_>) -> Result<(), String> {
-    let authority = parse_http_authority(endpoint)?;
+    if !span_export.ctx.is_sampled() {
+        return Ok(());
+    }
+    let target = validate_otlp_endpoint(endpoint)?;
     let mut span = serde_json::json!({
         "traceId": span_export.ctx.trace_id,
         "spanId": span_export.ctx.span_id,
@@ -258,9 +401,9 @@ pub async fn export_span_otlp(endpoint: &str, span_export: SpanExport<'_>) -> Re
     .to_string();
 
     tokio::time::timeout(OTLP_EXPORT_TIMEOUT, async move {
-        let stream = TcpStream::connect(&authority)
+        let stream = TcpStream::connect(&target.connect_addr)
             .await
-            .map_err(|e| format!("otlp connect {authority}: {e}"))?;
+            .map_err(|e| format!("otlp connect {}: {e}", target.connect_addr))?;
         let io = TokioIo::new(stream);
         let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
             .await
@@ -271,8 +414,8 @@ pub async fn export_span_otlp(endpoint: &str, span_export: SpanExport<'_>) -> Re
 
         let req = Request::builder()
             .method("POST")
-            .uri("/v1/traces")
-            .header("host", &authority)
+            .uri(&target.traces_path)
+            .header("host", &target.host_header)
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body)))
             .map_err(|e| format!("otlp build request: {e}"))?;
@@ -281,8 +424,10 @@ pub async fn export_span_otlp(endpoint: &str, span_export: SpanExport<'_>) -> Re
             .send_request(req)
             .await
             .map_err(|e| format!("otlp send: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("otlp unexpected status {}", resp.status()));
+        let status = resp.status();
+        let _ = resp.into_body().collect().await;
+        if !status.is_success() {
+            return Err(format!("otlp unexpected status {status}"));
         }
         Ok(())
     })
@@ -296,22 +441,6 @@ pub fn unix_time_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos())
-}
-
-fn parse_http_authority(endpoint: &str) -> Result<String, String> {
-    let trimmed = endpoint.trim().trim_end_matches('/');
-    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
-        format!("unsupported OTLP endpoint scheme (expected http://): {endpoint}")
-    })?;
-    let host_port = rest.split('/').next().unwrap_or("");
-    if host_port.is_empty() {
-        return Err(format!("missing host in OTLP endpoint: {endpoint}"));
-    }
-    if host_port.contains(':') {
-        Ok(host_port.to_owned())
-    } else {
-        Ok(format!("{host_port}:80"))
-    }
 }
 
 #[cfg(test)]
@@ -357,11 +486,22 @@ mod tests {
         assert_eq!(child.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_eq!(child.parent_span_id.as_deref(), Some("00f067aa0ba902b7"));
         assert_ne!(child.span_id, "00f067aa0ba902b7");
+        assert!(child.is_sampled());
         assert!(parse_traceparent(&child.to_header_value()).is_some());
 
         let root = TraceContext::from_headers(&HeaderMap::new());
         assert!(root.parent_span_id.is_none());
+        assert!(root.is_sampled());
         assert!(parse_traceparent(&root.to_header_value()).is_some());
+
+        let mut unsampled_headers = HeaderMap::new();
+        unsampled_headers.insert(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+                .parse()
+                .expect("header"),
+        );
+        assert!(!TraceContext::from_headers(&unsampled_headers).is_sampled());
     }
 
     #[test]
@@ -375,31 +515,52 @@ mod tests {
 
         let text = metrics.render_prometheus();
         assert!(
-            text.contains("euroclear_vop_outcomes_total{outcome=\"MTCH\",degraded=\"false\"} 1")
+            text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"MTCH\",degraded=\"false\"} 1"
+            )
         );
         assert!(
-            text.contains("euroclear_vop_outcomes_total{outcome=\"CMTC\",degraded=\"false\"} 1")
+            text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"CMTC\",degraded=\"false\"} 1"
+            )
         );
         assert!(
-            text.contains("euroclear_vop_outcomes_total{outcome=\"NMTC\",degraded=\"false\"} 1")
+            text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"NMTC\",degraded=\"false\"} 1"
+            )
         );
         assert!(
-            text.contains("euroclear_vop_outcomes_total{outcome=\"NOAP\",degraded=\"false\"} 1")
+            text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"NOAP\",degraded=\"false\"} 1"
+            )
         );
         assert!(
-            text.contains("euroclear_vop_outcomes_total{outcome=\"NOAP\",degraded=\"true\"} 1")
+            text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"NOAP\",degraded=\"true\"} 1"
+            )
         );
-        assert!(text.contains("euroclear_vop_duration_seconds_count 5"));
+        assert!(text.contains("euroclear_vop_service_duration_seconds_bucket{le=\"+Inf\"} 5"));
+        assert!(text.contains("euroclear_vop_service_duration_seconds_count 5"));
     }
 
     #[tokio::test]
     async fn exports_otlp_span_over_http_and_validates_endpoint() {
-        assert!(parse_http_authority("https://unsupported:4318").is_err());
-        assert!(parse_http_authority("http://").is_err());
-        assert_eq!(
-            parse_http_authority("http://otel-lgtm").expect("default port"),
-            "otel-lgtm:80"
-        );
+        assert!(validate_otlp_endpoint("").is_err());
+        assert!(validate_otlp_endpoint("https://unsupported:4318").is_err());
+        assert!(validate_otlp_endpoint("http://").is_err());
+        assert!(validate_otlp_endpoint("http://user:pass@otel-lgtm:4318").is_err());
+        assert!(validate_otlp_endpoint("http://otel-lgtm:4318?k=v").is_err());
+        assert!(validate_otlp_endpoint("http://otel-lgtm:4318#frag").is_err());
+
+        let default_port = validate_otlp_endpoint("http://otel-lgtm").expect("default port");
+        assert_eq!(default_port.connect_addr, "otel-lgtm:80");
+        assert_eq!(default_port.host_header, "otel-lgtm");
+        assert_eq!(default_port.traces_path, "/v1/traces");
+
+        let ipv6_prefixed =
+            validate_otlp_endpoint("http://[::1]:4318/otlp/").expect("ipv6 with prefix");
+        assert_eq!(ipv6_prefixed.connect_addr, "[::1]:4318");
+        assert_eq!(ipv6_prefixed.traces_path, "/otlp/v1/traces");
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -441,5 +602,39 @@ mod tests {
         assert!(raw_req.starts_with("POST /v1/traces HTTP/1.1"));
         assert!(raw_req.contains("4bf92f3577b34da6a3ce929d0e0e4736"));
         assert!(raw_req.contains("00f067aa0ba902b7"));
+
+        // Unsampled traces are skipped without touching the network.
+        let unsampled = TraceContext {
+            trace_flags: "00".into(),
+            ..ctx.clone()
+        };
+        export_span_otlp(
+            "http://127.0.0.1:1",
+            SpanExport {
+                service_name: "vop-service",
+                environment: "test",
+                ctx: &unsampled,
+                span_name: "vop.verify",
+                start_ns: now,
+                end_ns: now + 1000,
+                outcome: "MTCH",
+                degraded: false,
+            },
+        )
+        .await
+        .expect("unsampled skipped");
+
+        assert!(OtlpSpanExporter::spawn("https://bad".into()).is_none());
+        let exporter = OtlpSpanExporter::spawn("http://127.0.0.1:1".into()).expect("spawn");
+        exporter.enqueue(SpanExportOwned {
+            service_name: "vop-service",
+            environment: "test".into(),
+            ctx: unsampled,
+            span_name: "vop.verify",
+            start_ns: now,
+            end_ns: now + 1000,
+            outcome: "MTCH".into(),
+            degraded: false,
+        });
     }
 }
