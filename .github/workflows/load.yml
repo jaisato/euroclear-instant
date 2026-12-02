@@ -1,0 +1,86 @@
+name: Load Tests (k6)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "k6 scenario to execute"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - sustained
+          - bank-timeout
+          - both
+      tps:
+        description: "Target transfers per second for sustained load"
+        required: false
+        default: "20"
+        type: string
+      duration:
+        description: "Duration for sustained load (e.g., 20s, 2m, 10m)"
+        required: false
+        default: "20s"
+        type: string
+      p999_target_ms:
+        description: "p99.9 payment initiation latency threshold in ms"
+        required: false
+        default: "250"
+        type: string
+  schedule:
+    # Every Sunday at 03:00 UTC.
+    - cron: "0 3 * * 0"
+
+concurrency:
+  group: load-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  k6-load:
+    name: k6 Load & Timeout Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SCENARIO: ${{ inputs.scenario || 'both' }}
+      TPS: ${{ inputs.tps || '20' }}
+      DURATION: ${{ inputs.duration || '20s' }}
+      P999_TARGET_MS: ${{ inputs.p999_target_ms || '250' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/payments/go.mod
+          cache-dependency-path: services/payments/go.sum
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Start ephemeral Compose stack (infra + apps)
+        run: make up-ci
+
+      - name: Run k6 sustained load scenario
+        if: ${{ env.SCENARIO == 'sustained' || env.SCENARIO == 'both' }}
+        run: |
+          SMOKE=0 TPS="${TPS}" DURATION="${DURATION}" P999_TARGET_MS="${P999_TARGET_MS}" \
+            POLL_SAMPLE_RATE=0.2 ./scripts/run-k6.sh sustained
+
+      - name: Run k6 bank-timeout 12s scenario
+        if: ${{ env.SCENARIO == 'bank-timeout' || env.SCENARIO == 'both' }}
+        run: |
+          TIMEOUT_ITERATIONS=6 TIMEOUT_VUS=3 ./scripts/run-k6.sh bank-timeout
+
+      - name: Upload k6 summaries
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k6-load-summaries
+          path: tests/load/results/*.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Tear down Compose stack
+        if: always()
+        run: make reset

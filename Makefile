@@ -154,9 +154,15 @@ logs: ## Follow logs (S=service to filter)
 smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
 	./scripts/smoke.sh $(if $(OBS),--with-obs,)
 
-.PHONY: e2e
+.PHONY: e2e load load-timeout
 e2e: ## Run Playwright E2E smoke tests against the running Console stack
 	cd $(CONSOLE) && npm run test:e2e
+
+load: ## Run k6 sustained SEPA Instant load test (TPS=300 DURATION=10m, SMOKE=1 for quick check)
+	./scripts/run-k6.sh sustained
+
+load-timeout: ## Run k6 receiving-bank partition & 12s timeout SLA verification
+	./scripts/run-k6.sh bank-timeout
 
 sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
 	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener
