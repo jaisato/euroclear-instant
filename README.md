@@ -54,9 +54,11 @@ Built in phases, each feature in its own branch and pull request:
 | 3 | Temporal, outbox/CDC, fraud and reconciliation | ✅ Done |
 | 4 | Console | ✅ Done |
 | 5 | Production platform (Hetzner + k3s + Cloudflare) | ✅ Done |
-| 6 | Observability, load and chaos evidence | ⏳ |
+| 6 | Observability, load and chaos evidence | ✅ Done |
 | 7 | ADRs, C4 diagrams and measured results | ⏳ |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and quality gates,
-[docs/adr](docs/adr/README.md) for architecture decisions, and
+[docs/adr](docs/adr/README.md) for architecture decisions,
+[docs/results/load-baseline.md](docs/results/load-baseline.md) and
+[docs/results/chaos-invariants.md](docs/results/chaos-invariants.md) for measured load & chaos evidence, and
 [docs/runbooks](docs/runbooks/README.md) for production operations & recovery runbooks.

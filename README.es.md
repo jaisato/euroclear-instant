@@ -54,9 +54,11 @@ Se construye por fases, con cada feature en su propia rama y pull request:
 | 3 | Temporal, outbox/CDC, fraude y reconciliación | ✅ Completada |
 | 4 | Consola | ✅ Completada |
 | 5 | Plataforma de producción (Hetzner + k3s + Cloudflare) | ✅ Completada |
-| 6 | Observabilidad, carga y evidencias de caos | ⏳ |
+| 6 | Observabilidad, carga y evidencias de caos | ✅ Completada |
 | 7 | ADRs, diagramas C4 y resultados medidos | ⏳ |
 
 Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el flujo de trabajo y las puertas de calidad,
-[docs/adr](docs/adr/README.md) para las decisiones de arquitectura y
+[docs/adr](docs/adr/README.md) para las decisiones de arquitectura,
+[docs/results/load-baseline.md](docs/results/load-baseline.md) y
+[docs/results/chaos-invariants.md](docs/results/chaos-invariants.md) para las evidencias medidas de carga y caos, y
 [docs/runbooks](docs/runbooks/README.md) para los runbooks de operación y recuperación.

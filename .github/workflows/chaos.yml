@@ -1,0 +1,83 @@
+name: Chaos & Invariants Suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      transfers:
+        description: "Number of unique concurrent SEPA Instant transfers"
+        required: false
+        default: "1000"
+        type: string
+      concurrency:
+        description: "Concurrent worker goroutines"
+        required: false
+        default: "32"
+        type: string
+      worker_kills:
+        description: "Number of mid-flight SIGKILL restarts of payments-worker"
+        required: false
+        default: "2"
+        type: string
+  schedule:
+    # Every Sunday at 04:00 UTC.
+    - cron: "0 4 * * 0"
+
+concurrency:
+  group: chaos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  chaos-invariants:
+    name: Chaos, Worker Kills & Ledger Invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      N: ${{ inputs.transfers || '1000' }}
+      CONCURRENCY: ${{ inputs.concurrency || '32' }}
+      WORKER_KILLS: ${{ inputs.worker_kills || '2' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/payments/go.mod
+          cache-dependency-path: services/payments/go.sum
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Run chaos driver unit tests
+        run: cd tests/chaos && go test -race -v ./...
+
+      - name: Start ephemeral Compose stack (infra + apps + chaos/toxiproxy)
+        run: |
+          make up-ci
+          docker compose -f deploy/compose/compose.yaml --profile chaos up -d toxiproxy
+
+      - name: Execute chaos & invariants suite
+        run: |
+          N="${N}" CONCURRENCY="${CONCURRENCY}" WORKER_KILLS="${WORKER_KILLS}" \
+            DRAIN_TIMEOUT_SECS=240 ./scripts/chaos.sh
+
+      - name: Upload chaos report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-invariants-report
+          path: tests/chaos/results/*.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Service logs on failure
+        if: failure()
+        run: |
+          docker compose -f deploy/compose/compose.yaml \
+            --profile infra --profile apps --profile chaos logs --no-color --tail=200
+
+      - name: Tear down Compose stack
+        if: always()
+        run: make reset
