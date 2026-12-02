@@ -35,8 +35,10 @@ setup: ## Install console dependencies and pre-commit hooks
 .PHONY: lint lint-go lint-rust lint-web lint-infra lint-helm
 lint: lint-go lint-rust lint-web lint-infra lint-helm ## Lint every component
 
-lint-go: ## gofmt + golangci-lint (payments)
+lint-go: ## gofmt + golangci-lint (payments) and chaos driver vet
 	@cd $(PAYMENTS) && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
+	@cd tests/chaos && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
+	@cd tests/chaos && go vet ./...
 	@if command -v golangci-lint >/dev/null; then \
 	  cd $(PAYMENTS) && golangci-lint run; \
 	else \
@@ -98,6 +100,7 @@ test: test-go test-rust test-web ## Run all tests
 
 test-go: ## Go tests with the race detector
 	cd $(PAYMENTS) && go test -race ./...
+	cd tests/chaos && go test -race ./...
 
 test-rust: ## Rust tests (includes 1,000-pair VoP dataset eval)
 	$(CARGO) test --workspace
@@ -154,7 +157,7 @@ logs: ## Follow logs (S=service to filter)
 smoke: ## Smoke-test the running environment (OBS=1 to include Grafana)
 	./scripts/smoke.sh $(if $(OBS),--with-obs,)
 
-.PHONY: e2e load load-timeout
+.PHONY: e2e load load-timeout chaos
 e2e: ## Run Playwright E2E smoke tests against the running Console stack
 	cd $(CONSOLE) && npm run test:e2e
 
@@ -163,6 +166,9 @@ load: ## Run k6 sustained SEPA Instant load test (TPS=300 DURATION=10m, SMOKE=1 
 
 load-timeout: ## Run k6 receiving-bank partition & 12s timeout SLA verification
 	./scripts/run-k6.sh bank-timeout
+
+chaos: ## Run chaos & accounting invariants suite (N=10000 CONCURRENCY=64 WORKER_KILLS=2)
+	./scripts/chaos.sh
 
 sanctions-run: ## Run one EU sanctions pre-screening pass against Compose Postgres + Redis
 	$(COMPOSE) --profile infra --profile apps --profile jobs run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener

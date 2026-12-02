@@ -1,0 +1,16 @@
+# Docker Compose override for chaos testing: routes payments-api hot-path
+# dependencies (Redis EU sanctions lookup & Rust VoP service) through Toxiproxy
+# so network latency/jitter toxics actively perturb live payment traffic.
+#
+# Usage:
+#   docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.chaos.yaml \
+#     --profile infra --profile apps --profile chaos up -d toxiproxy payments-api
+
+services:
+  payments-api:
+    environment:
+      REDIS_URL: redis://toxiproxy:16379/0
+      VOP_SERVICE_URL: http://toxiproxy:18091
+    depends_on:
+      toxiproxy:
+        condition: service_started
