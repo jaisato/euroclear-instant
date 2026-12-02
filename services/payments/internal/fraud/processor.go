@@ -9,8 +9,12 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/events"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 )
 
 const (
@@ -101,8 +105,21 @@ func (p *Processor) HandleRecord(ctx context.Context, rec *kgo.Record) (Decision
 	if err != nil {
 		return Decision{}, fmt.Errorf("fraud processor: decode record: %w", err)
 	}
+	ctx = telemetry.ContextWithTraceParent(ctx, env.TraceParent)
+	ctx, span := telemetry.Tracer().Start(ctx, "fraud.evaluate",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "kafka"),
+			attribute.String("messaging.destination.name", rec.Topic),
+			attribute.String("euroclear.event_type", env.EventType),
+		),
+	)
+	defer span.End()
+
 	dec, err := p.eval.EvaluateAt(ctx, env, rec.Timestamp)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Decision{}, err
 	}
 	if dec.Duplicate || dec.Skipped {
@@ -111,19 +128,28 @@ func (p *Processor) HandleRecord(ctx context.Context, rec *kgo.Record) (Decision
 	if len(dec.Alerts) > 0 {
 		if p.store != nil {
 			if err := p.store.SaveAlerts(ctx, dec.Alerts); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
 				return Decision{}, err
 			}
 		}
 		if p.pub != nil {
 			for _, alert := range dec.Alerts {
 				if err := p.pub.PublishAlert(ctx, alert); err != nil {
+					span.RecordError(err)
+					span.SetStatus(codes.Error, err.Error())
 					return Decision{}, err
 				}
 			}
 		}
 	}
 	if err := p.eval.MarkCompleted(ctx, env); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Decision{}, err
+	}
+	for _, alert := range dec.Alerts {
+		telemetry.RecordFraudAlert(ctx, alert.RuleCode, alert.Severity)
 	}
 	return dec, nil
 }

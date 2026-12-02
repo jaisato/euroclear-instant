@@ -18,6 +18,7 @@ import (
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/banksim"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/workflow"
 )
 
@@ -58,7 +59,7 @@ func New(baseURL string, timeout time.Duration) *Client {
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		timeout: timeout,
 		http: &http.Client{
-			Transport: transport,
+			Transport: telemetry.WrapTransport(transport),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

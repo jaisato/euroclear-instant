@@ -588,7 +588,7 @@ type stubStateStore struct {
 }
 
 func (s stubStateStore) SettlePayment(context.Context, uuid.UUID, uuid.UUID, string, string) (payments.Payment, error) {
-	return payments.Payment{}, s.err
+	return payments.Payment{CreatedAt: time.Now().Add(-50 * time.Millisecond)}, s.err
 }
 func (s stubStateStore) RevertPayment(context.Context, uuid.UUID, string, string) (payments.Payment, error) {
 	return payments.Payment{}, s.err

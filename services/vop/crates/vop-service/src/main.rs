@@ -8,7 +8,7 @@ use std::{process::ExitCode, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use vop_service::{
-    SERVICE_NAME, app_with_options, config::Config, directory::SimulatedDirectory,
+    SERVICE_NAME, app_with_telemetry, config::Config, directory::SimulatedDirectory,
     healthcheck_addr, load_rules, probe, serve,
 };
 
@@ -48,11 +48,12 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     serve(
         listener,
-        app_with_options(
+        app_with_telemetry(
             cfg.environment,
             rules,
             Arc::new(SimulatedDirectory::default()),
             cfg.circuit_breaker,
+            cfg.otlp_endpoint,
         ),
         shutdown_signal(),
         cfg.shutdown_timeout,

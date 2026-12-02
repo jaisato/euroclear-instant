@@ -265,7 +265,7 @@ jobs:
               -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary
           docker run --rm -v "$PWD/deploy/platform:/platform:ro" "$KUBECONFORM_IMAGE" \
             -strict -ignore-missing-schemas -kubernetes-version 1.32.0 -summary \
-            /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/monitoring /platform/traefik/ops-ingresses.yaml
+            /platform/namespaces.yaml /platform/rbac /platform/cnpg /platform/debezium /platform/cloudflared /platform/monitoring /platform/observability /platform/traefik/ops-ingresses.yaml
       - name: Trivy Kubernetes config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -286,6 +286,8 @@ jobs:
           kubectl apply -f deploy/platform/cloudflared/deployment.yaml
           kubectl apply -f deploy/platform/debezium/deployment.yaml
           kubectl apply -f deploy/platform/monitoring/alerts.yaml
+          kubectl apply -f deploy/platform/monitoring/slo-burnrate-rules.yaml
+          kubectl apply -f deploy/platform/observability/otel-collector.yaml
           kubectl apply -f deploy/platform/traefik/ops-ingresses.yaml
           kubectl create secret generic euroclear-instant-secrets \
             -n euroclear \

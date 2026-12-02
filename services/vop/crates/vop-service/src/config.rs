@@ -26,6 +26,8 @@ pub struct Config {
     /// Optional path to a custom `vop-rules.toml` (`VOP_RULES_PATH`).
     /// Falls back to the embedded rule table when unset.
     pub rules_path: Option<PathBuf>,
+    /// Optional OTLP/HTTP trace endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+    pub otlp_endpoint: Option<String>,
     /// Per-PSP circuit breaker and downstream lookup timeout settings.
     pub circuit_breaker: CircuitBreakerConfig,
 }
@@ -50,6 +52,9 @@ pub enum ConfigError {
     /// `VOP_CALL_TIMEOUT` must be strictly shorter than the outer HTTP request timeout.
     #[error("invalid VOP_CALL_TIMEOUT {0:?}: must be less than REQUEST_TIMEOUT ({1:?})")]
     CallTimeoutTooLong(Duration, Duration),
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT` is not a valid plain `http://host[:port][/path]` URI.
+    #[error("invalid OTEL_EXPORTER_OTLP_ENDPOINT {0:?}: expected http://host[:port][/path]")]
+    InvalidOtlpEndpoint(String),
 }
 
 impl Config {
@@ -92,11 +97,21 @@ impl Config {
             },
         };
 
+        let otlp_endpoint = match value("OTEL_EXPORTER_OTLP_ENDPOINT") {
+            None => None,
+            Some(raw) => {
+                crate::telemetry::validate_otlp_endpoint(&raw)
+                    .map_err(|_| ConfigError::InvalidOtlpEndpoint(raw.clone()))?;
+                Some(raw)
+            }
+        };
+
         Ok(Self {
             listen_addr,
             environment: value("APP_ENV").unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned()),
             shutdown_timeout,
             rules_path: value("VOP_RULES_PATH").map(PathBuf::from),
+            otlp_endpoint,
             circuit_breaker: CircuitBreakerConfig {
                 failure_threshold,
                 open_cooldown,
@@ -167,6 +182,7 @@ mod tests {
             ("APP_ENV", "prod"),
             ("SHUTDOWN_TIMEOUT", "3s"),
             ("VOP_RULES_PATH", " /etc/vop/rules.toml "),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", " http://otel-lgtm:4318 "),
             ("VOP_CALL_TIMEOUT", "250ms"),
             ("VOP_CB_FAILURE_THRESHOLD", "5"),
             ("VOP_CB_OPEN_COOLDOWN", "30s"),
@@ -176,6 +192,7 @@ mod tests {
         assert_eq!(cfg.environment, "prod");
         assert_eq!(cfg.shutdown_timeout, Duration::from_secs(3));
         assert_eq!(cfg.rules_path, Some(PathBuf::from("/etc/vop/rules.toml")));
+        assert_eq!(cfg.otlp_endpoint.as_deref(), Some("http://otel-lgtm:4318"));
         assert_eq!(cfg.circuit_breaker.call_timeout, Duration::from_millis(250));
         assert_eq!(cfg.circuit_breaker.failure_threshold, 5);
         assert_eq!(cfg.circuit_breaker.open_cooldown, Duration::from_secs(30));
@@ -229,6 +246,17 @@ mod tests {
             let err =
                 Config::from_env(source(&[("VOP_CB_FAILURE_THRESHOLD", bad)])).expect_err(bad);
             assert_eq!(err, ConfigError::InvalidFailureThreshold(bad.into()));
+        }
+        for bad in [
+            "https://otel-lgtm:4318",
+            "http://user:pass@otel-lgtm:4318",
+            "http://otel-lgtm:4318?foo=bar",
+            "http://otel-lgtm:4318#frag",
+            "not-a-uri",
+        ] {
+            let err =
+                Config::from_env(source(&[("OTEL_EXPORTER_OTLP_ENDPOINT", bad)])).expect_err(bad);
+            assert_eq!(err, ConfigError::InvalidOtlpEndpoint(bad.into()));
         }
     }
 }

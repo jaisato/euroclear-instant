@@ -7,6 +7,7 @@
 pub mod circuit_breaker;
 pub mod config;
 pub mod directory;
+pub mod telemetry;
 
 use crate::{
     circuit_breaker::{CircuitBreakerConfig, CircuitError, CircuitState, PspCircuitRegistry},
@@ -14,11 +15,12 @@ use crate::{
         DirectoryError, PayeeDirectory, SimulatedDirectory, normalize_and_validate_bic,
         normalize_and_validate_iban, psp_routing_key,
     },
+    telemetry::{OtlpSpanExporter, SpanExportOwned, TraceContext, VopMetrics, unix_time_nanos},
 };
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -36,6 +38,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use tower_http::timeout::TimeoutLayer;
+use tracing::Instrument as _;
 use vop_core::{MatchOutcome, MatchingRules, PartyType, RulesError, match_payee};
 
 /// Name reported in logs, traces and `/v1/info`.
@@ -162,6 +165,8 @@ struct AppState {
     rules: Arc<MatchingRules>,
     directory: Arc<dyn PayeeDirectory>,
     circuits: PspCircuitRegistry,
+    metrics: Arc<VopMetrics>,
+    otlp_exporter: Option<OtlpSpanExporter>,
 }
 
 /// Builds the HTTP router with default embedded rules, simulated European PSP
@@ -183,10 +188,22 @@ pub fn app_with_options(
     directory: Arc<dyn PayeeDirectory>,
     cb_cfg: CircuitBreakerConfig,
 ) -> Router {
+    app_with_telemetry(environment, rules, directory, cb_cfg, None)
+}
+
+/// Builds the HTTP router with optional OTLP/HTTP trace export enabled.
+pub fn app_with_telemetry(
+    environment: impl Into<String>,
+    rules: MatchingRules,
+    directory: Arc<dyn PayeeDirectory>,
+    cb_cfg: CircuitBreakerConfig,
+    otlp_endpoint: Option<String>,
+) -> Router {
     with_timeout(
         Router::new()
             .route("/livez", get(health))
             .route("/readyz", get(health))
+            .route("/metrics", get(metrics))
             .route("/v1/info", get(info))
             .route("/v1/vop/verify", post(verify))
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -195,8 +212,21 @@ pub fn app_with_options(
                 rules: Arc::new(rules),
                 directory,
                 circuits: PspCircuitRegistry::new(cb_cfg),
+                metrics: Arc::new(VopMetrics::default()),
+                otlp_exporter: otlp_endpoint.and_then(OtlpSpanExporter::spawn),
             }),
         REQUEST_TIMEOUT,
+    )
+}
+
+async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        state.metrics.render_prometheus(),
     )
 }
 
@@ -226,9 +256,27 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
 
 async fn verify(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<VerifyRequest>, JsonRejection>,
+) -> Response {
+    let trace_ctx = TraceContext::from_headers(&headers);
+    let span = tracing::info_span!(
+        "vop.verify",
+        trace_id = %trace_ctx.trace_id,
+        span_id = %trace_ctx.span_id,
+    );
+    verify_traced(state, trace_ctx, payload)
+        .instrument(span)
+        .await
+}
+
+async fn verify_traced(
+    state: AppState,
+    trace_ctx: TraceContext,
     payload: Result<Json<VerifyRequest>, JsonRejection>,
 ) -> Response {
     let started = Instant::now();
+    let start_ns = unix_time_nanos();
     let Json(req) = match payload {
         Ok(json) => json,
         Err(rejection) => return json_rejection_problem(rejection),
@@ -376,12 +424,34 @@ async fn verify(
         }
     };
 
-    (
+    state
+        .metrics
+        .record(body.outcome, body.degraded, body.latency_us);
+
+    if let Some(exporter) = &state.otlp_exporter {
+        exporter.enqueue(SpanExportOwned {
+            service_name: SERVICE_NAME,
+            environment: state.environment.clone(),
+            ctx: trace_ctx.clone(),
+            span_name: "vop.verify",
+            start_ns,
+            end_ns: unix_time_nanos(),
+            outcome: body.outcome.to_string(),
+            degraded: body.degraded,
+        });
+    }
+
+    let mut resp = (
         StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(body),
     )
-        .into_response()
+        .into_response();
+    if let Ok(tp_val) = HeaderValue::from_str(&trace_ctx.to_header_value()) {
+        resp.headers_mut()
+            .insert(header::HeaderName::from_static("traceparent"), tp_val);
+    }
+    resp
 }
 
 fn noap_response(
@@ -1068,6 +1138,52 @@ mod tests {
         assert_eq!(
             healthcheck_addr("127.0.0.2:9000".parse().expect("addr")),
             "127.0.0.2:9000".parse().expect("addr")
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_and_traceparent_header_work_end_to_end() {
+        let router = app_with_telemetry(
+            "test",
+            MatchingRules::embedded_default(),
+            Arc::new(SimulatedDirectory::default()),
+            CircuitBreakerConfig::default(),
+            Some("http://127.0.0.1:1".into()),
+        );
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/vop/verify")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )
+            .body(Body::from(
+                r#"{"iban":"ES7921000813610123456789","party_name":"María García López"}"#,
+            ))
+            .expect("req");
+        let resp = router.clone().oneshot(req).await.expect("resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let tp = resp
+            .headers()
+            .get("traceparent")
+            .and_then(|v| v.to_str().ok())
+            .expect("traceparent response header");
+        assert!(tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"));
+
+        let m_req = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .expect("metrics req");
+        let m_resp = router.oneshot(m_req).await.expect("metrics resp");
+        assert_eq!(m_resp.status(), StatusCode::OK);
+        let m_bytes = m_resp.into_body().collect().await.expect("body").to_bytes();
+        let m_text = String::from_utf8(m_bytes.to_vec()).expect("utf8");
+        assert!(
+            m_text.contains(
+                "euroclear_vop_service_checks_total{outcome=\"MTCH\",degraded=\"false\"} 1"
+            )
         );
     }
 }

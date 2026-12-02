@@ -520,3 +520,24 @@ func TestPaymentLifecycleTransitionsIdempotencyAndGuards(t *testing.T) {
 		t.Fatalf("invariants failed: %+v %v", report, err)
 	}
 }
+
+func TestEnsureSettlementAccountCreatesAndReusesOmnibus(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	svc := payments.NewService(pool, ledger.NewStore(pool), idempotency.NewStore(pool), iso20022.DefaultRules())
+
+	first, err := svc.EnsureSettlementAccount(ctx)
+	if err != nil || first == uuid.Nil {
+		t.Fatalf("first EnsureSettlementAccount = %v, %v", first, err)
+	}
+	second, err := svc.EnsureSettlementAccount(ctx)
+	if err != nil || second != first {
+		t.Fatalf("second EnsureSettlementAccount = %v, want %v (err=%v)", second, first, err)
+	}
+
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.EnsureSettlementAccount(cancelledCtx); err == nil {
+		t.Fatal("expected error with cancelled context")
+	}
+}

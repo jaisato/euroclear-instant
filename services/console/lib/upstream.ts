@@ -1,8 +1,13 @@
 import { getServiceInfo } from "@/lib/config";
+import {
+  exportBffSpan,
+  normalizeSpanPath,
+  parseValidTraceparent,
+  startChildSpanContext,
+} from "@/lib/telemetry";
 import type { ProblemDetails } from "@/lib/types";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TRACEPARENT_RE = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 5_000;
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 export const MAX_UPSTREAM_BODY_BYTES = 256 * 1024;
@@ -13,11 +18,7 @@ export function isValidUuid(value: string): boolean {
 }
 
 export function extractValidTraceparent(request: Request): string | undefined {
-  const raw = request.headers.get("traceparent")?.trim();
-  if (!raw || !TRACEPARENT_RE.test(raw)) {
-    return undefined;
-  }
-  return raw;
+  return parseValidTraceparent(request.headers.get("traceparent"));
 }
 
 export function parseLimitQuery(
@@ -171,9 +172,17 @@ async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Respon
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
+  const otlpEnabled = Boolean(process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim());
+  const incomingTrace = opts.headers?.traceparent;
+  const span = startChildSpanContext(incomingTrace);
+  // Only mint a child span ID on the wire when this BFF actually exports its span;
+  // otherwise preserve a valid incoming traceparent so downstream traces never reference
+  // an unexported intermediate span ID.
+  const outgoingTrace = !otlpEnabled && incomingTrace ? incomingTrace : span.traceparent;
   const headers: Record<string, string> = {
     Accept: "application/json",
     ...opts.headers,
+    traceparent: outgoingTrace,
   };
   let payload: string | undefined;
   if (opts.body !== undefined) {
@@ -181,14 +190,38 @@ async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Respon
     payload = JSON.stringify(opts.body);
   }
 
-  return fetch(url, {
-    method: opts.method,
-    headers,
-    body: payload,
-    cache: "no-store",
-    redirect: "manual",
-    signal,
-  });
+  const startMs = Date.now();
+  const cleanPath = normalizeSpanPath(opts.path);
+  let statusCode = 0;
+  let failed = false;
+  try {
+    const response = await fetch(url, {
+      method: opts.method,
+      headers,
+      body: payload,
+      cache: "no-store",
+      redirect: "manual",
+      signal,
+    });
+    statusCode = response.status;
+    return response;
+  } catch (err) {
+    failed = true;
+    throw err;
+  } finally {
+    if (otlpEnabled) {
+      void exportBffSpan({
+        span,
+        name: `bff ${opts.method} ${cleanPath}`,
+        method: opts.method,
+        path: cleanPath,
+        statusCode,
+        startMs,
+        endMs: Date.now(),
+        error: failed,
+      });
+    }
+  }
 }
 
 /** Calls the internal payments-api service from server-side BFF route handlers. */

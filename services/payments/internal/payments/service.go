@@ -19,6 +19,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 )
 
@@ -109,11 +110,14 @@ type PostingDTO struct {
 	CreatedAt   time.Time     `json:"created_at"`
 }
 
-// InitiateResult carries the raw JSON response and replay metadata.
+// InitiateResult carries the raw JSON response, replay metadata, and the
+// newly created payment + debtor snapshot (populated on non-replay creation).
 type InitiateResult struct {
 	StatusCode int
 	Body       json.RawMessage
 	Replay     bool
+	Payment    *Payment
+	Debtor     *ledger.Account
 }
 
 // Service coordinates payment validation, idempotency, sanctions checks and ledger holds.
@@ -207,7 +211,10 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 		}, nil
 	}
 
-	var respBody json.RawMessage
+	var (
+		respBody   json.RawMessage
+		createdPay Payment
+	)
 	err = s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		paymentID := uuid.New()
 		uetr := uuid.New()
@@ -274,6 +281,7 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 			return err
 		}
 		respBody = body
+		createdPay = pay
 		return nil
 	})
 	if err != nil {
@@ -282,11 +290,49 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 		return InitiateResult{}, err
 	}
 
+	debtorCopy := debtor
 	return InitiateResult{
 		StatusCode: 201,
 		Body:       respBody,
 		Replay:     false,
+		Payment:    &createdPay,
+		Debtor:     &debtorCopy,
 	}, nil
+}
+
+// EnsureSettlementAccount returns the ID of the SEPA Instant omnibus settlement
+// account (creating a default allow-negative settlement account when absent).
+func (s *Service) EnsureSettlementAccount(ctx context.Context) (uuid.UUID, error) {
+	lookup := func() (uuid.UUID, error) {
+		var id uuid.UUID
+		err := s.pool.QueryRow(ctx, `
+			SELECT id FROM accounts WHERE kind = 'settlement' ORDER BY created_at ASC LIMIT 1
+		`).Scan(&id)
+		return id, err
+	}
+	id, err := lookup()
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("payments: lookup settlement account: %w", err)
+	}
+	acc, err := s.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN:          "ES9121000418450200051332",
+		BIC:           "CAIXESBBXXX",
+		HolderName:    "EuroClear Instant Settlement Omnibus",
+		Kind:          ledger.AccountKindSettlement,
+		AllowNegative: true,
+	})
+	if err != nil {
+		if errors.Is(err, ledger.ErrDuplicateIBAN) {
+			if existingID, lookupErr := lookup(); lookupErr == nil {
+				return existingID, nil
+			}
+		}
+		return uuid.Nil, fmt.Errorf("payments: create settlement account: %w", err)
+	}
+	return acc.ID, nil
 }
 
 // GetPayment loads a single payment by ID.
@@ -321,7 +367,10 @@ func (s *Service) SettlePayment(ctx context.Context, paymentID, settlementAccoun
 	if paymentID == uuid.Nil || settlementAccountID == uuid.Nil {
 		return Payment{}, fmt.Errorf("%w: payment_id and settlement_account_id are required", ErrValidation)
 	}
-	var updated Payment
+	var (
+		updated      Payment
+		transitioned bool
+	)
 	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		pay, err := lockPaymentTx(ctx, tx, paymentID)
 		if err != nil {
@@ -363,10 +412,16 @@ func (s *Service) SettlePayment(ctx context.Context, paymentID, settlementAccoun
 		}
 
 		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusSettled)
+		if err == nil {
+			transitioned = true
+		}
 		return err
 	})
 	if err != nil {
 		return Payment{}, err
+	}
+	if transitioned {
+		telemetry.RecordPaymentOutcome(ctx, string(updated.Status), time.Since(updated.CreatedAt))
 	}
 	return updated, nil
 }
@@ -378,7 +433,10 @@ func (s *Service) RevertPayment(ctx context.Context, paymentID uuid.UUID, reason
 	if paymentID == uuid.Nil {
 		return Payment{}, fmt.Errorf("%w: payment_id is required", ErrValidation)
 	}
-	var updated Payment
+	var (
+		updated      Payment
+		transitioned bool
+	)
 	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		pay, err := lockPaymentTx(ctx, tx, paymentID)
 		if err != nil {
@@ -417,10 +475,16 @@ func (s *Service) RevertPayment(ctx context.Context, paymentID uuid.UUID, reason
 		}
 
 		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusReverted)
+		if err == nil {
+			transitioned = true
+		}
 		return err
 	})
 	if err != nil {
 		return Payment{}, err
+	}
+	if transitioned {
+		telemetry.RecordPaymentOutcome(ctx, string(updated.Status), time.Since(updated.CreatedAt))
 	}
 	return updated, nil
 }
@@ -432,7 +496,10 @@ func (s *Service) MarkUncertain(ctx context.Context, paymentID uuid.UUID, reason
 	if paymentID == uuid.Nil {
 		return Payment{}, fmt.Errorf("%w: payment_id is required", ErrValidation)
 	}
-	var updated Payment
+	var (
+		updated      Payment
+		transitioned bool
+	)
 	err := s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		pay, err := lockPaymentTx(ctx, tx, paymentID)
 		if err != nil {
@@ -472,10 +539,16 @@ func (s *Service) MarkUncertain(ctx context.Context, paymentID uuid.UUID, reason
 		}
 
 		updated, err = updatePaymentStatusTx(ctx, tx, paymentID, StatusUncertain)
+		if err == nil {
+			transitioned = true
+		}
 		return err
 	})
 	if err != nil {
 		return Payment{}, err
+	}
+	if transitioned {
+		telemetry.RecordPaymentOutcome(ctx, string(updated.Status), -1)
 	}
 	return updated, nil
 }

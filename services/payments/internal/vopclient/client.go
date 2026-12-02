@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 )
 
 // DefaultTimeout bounds calls to vop-service so VoP never threatens the 10 s
@@ -116,7 +118,7 @@ func New(baseURL string, timeout time.Duration) *Client {
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		http: &http.Client{
 			Timeout:   timeout,
-			Transport: transport,
+			Transport: telemetry.WrapTransport(transport),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

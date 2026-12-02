@@ -1,0 +1,98 @@
+{
+  "uid": "euroclear-instant-slo",
+  "title": "EuroClear Instant — SLOs & Multi-Window Burn Rates",
+  "tags": ["euroclear-instant", "slo", "burn-rate", "sre"],
+  "timezone": "utc",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "gauge",
+      "title": "API Availability SLI (30m, Target 99.9%)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0.99,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.999 },
+              { "color": "green", "value": 0.9995 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - (euroclear:http_5xx_error:ratio_rate30m or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[30m])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[30m])), 1e-6)))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "API Error-Budget Burn Rate (5m / 1h / 6h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 3 },
+              { "color": "orange", "value": 6 },
+              { "color": "red", "value": 14.4 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "5m burn rate (page > 14.4x)",
+          "expr": "(euroclear:http_5xx_error:ratio_rate5m or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[5m])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[5m])), 1e-6))) / 0.001"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "1h burn rate (page > 14.4x)",
+          "expr": "(euroclear:http_5xx_error:ratio_rate1h or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[1h])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[1h])), 1e-6))) / 0.001"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "6h burn rate (page > 6x)",
+          "expr": "(euroclear:http_5xx_error:ratio_rate6h or ((sum(rate(euroclear_http_requests_total{service=\"payments-api\",status_class=\"5xx\"}[6h])) or vector(0)) / clamp_min(sum(rate(euroclear_http_requests_total{service=\"payments-api\"}[6h])), 1e-6))) / 0.001"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "SEPA Instant 10 s SLA Compliance (p99 & p99.9)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p99 settled/reverted duration",
+          "expr": "histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p99.9 settled/reverted duration (target < 250ms)",
+          "expr": "histogram_quantile(0.999, sum(rate(euroclear_payment_duration_seconds{status=~\"settled|reverted\"}[5m])))"
+        }
+      ]
+    }
+  ]
+}

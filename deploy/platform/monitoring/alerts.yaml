@@ -1,9 +1,9 @@
 # Prometheus / Grafana alert rules for EuroClear Instant production operations.
 # Mounted into the Grafana LGTM / Prometheus ruler stack deployed in Phase 6.
 #
-# Phase 6 OTel/Prometheus metric contract (forward-declared here, emitted in Phase 6):
+# Phase 6 OTel/Prometheus metric contract:
 #   - euroclear_reconciliation_breaks_total (Counter)
-#   - euroclear_payment_duration_seconds_bucket (Histogram)
+#   - euroclear_payment_duration_seconds (Native Exponential Histogram)
 #   - euroclear_vop_outcomes_total{outcome,degraded} (Counter)
 # Native CNPG metrics match pinned chart `cnpg/cloudnative-pg` 0.23.2 (CNPG 1.25);
 # Phase 6 scrape config must preserve CNPG's `cluster="euroclear-pg"` label.
@@ -93,7 +93,7 @@ data:
 
           - alert: SepaInstantLatencyHigh
             expr: |
-              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds_bucket[5m])) by (le)) > 8
+              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds{status=~"settled|reverted"}[5m]))) > 8
             for: 5m
             labels:
               severity: warning
@@ -105,7 +105,7 @@ data:
 
           - alert: SepaInstantSlaBreach
             expr: |
-              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds_bucket[5m])) by (le)) > 10
+              histogram_quantile(0.99, sum(rate(euroclear_payment_duration_seconds{status=~"settled|reverted"}[5m]))) > 10
             for: 2m
             labels:
               severity: critical
