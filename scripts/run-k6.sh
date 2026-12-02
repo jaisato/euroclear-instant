@@ -84,12 +84,12 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 if [[ "${IS_LOCAL}" == true && -z "${LOAD_ACCOUNTS_JSON:-}" ]]; then
-  echo "Ensuring EU sanctions snapshot is loaded in Redis..."
+  echo "Seeding funded debtor pool for k6 (${SCENARIO})..."
+  LOAD_ACCOUNTS_JSON="$(DATABASE_URL="" "${ROOT}/scripts/seed-load-accounts.sh")"
+  echo "Screening seeded accounts against EU sanctions list into Redis..."
   docker compose -f "${ROOT}/deploy/compose/compose.yaml" \
     --profile infra --profile apps --profile jobs \
     run --rm --no-deps -e SANCTIONS_FORCE_REFRESH=true sanctions-screener >/dev/null
-  echo "Seeding funded debtor pool for k6 (${SCENARIO})..."
-  LOAD_ACCOUNTS_JSON="$("${ROOT}/scripts/seed-load-accounts.sh")"
 fi
 
 K6_ARGS=()

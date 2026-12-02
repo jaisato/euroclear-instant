@@ -59,6 +59,7 @@ jobs:
               - *shared
               - 'services/payments/**'
               - 'contracts/iso20022/**'
+              - 'tests/chaos/**'
             rust:
               - *shared
               - 'services/vop/**'
@@ -121,6 +122,13 @@ jobs:
           { echo "### Go coverage"; echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: govulncheck
         run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+      - name: Chaos driver checks (gofmt, vet, race tests)
+        working-directory: tests/chaos
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+          go vet ./...
+          go test -race ./...
 
   rust:
     name: Rust (vop)

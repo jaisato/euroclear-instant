@@ -1,21 +1,23 @@
 // Command chaos drives concurrent SEPA Instant transfers with simultaneous
 // duplicate-idempotency retry storms, receiving-bank fault waves, and optional
-// Toxiproxy latency toxics to verify zero duplicate payments and zero accounting drift.
+// Toxiproxy hot-path latency toxics to verify zero duplicate payments and zero accounting drift.
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ type config struct {
 	apiURL            string
 	bankSimURL        string
 	toxiproxyURL      string
+	toxiproxyProxy    string
 	accountsJSON      string
 	outJSON           string
 	runID             string
@@ -70,6 +73,10 @@ type paymentResponse struct {
 	Status string `json:"status"`
 }
 
+type problemResponse struct {
+	Code string `json:"code"`
+}
+
 // Report summarises a completed chaos run for stdout and JSON artifacts.
 type Report struct {
 	RunID                    string    `json:"run_id"`
@@ -85,26 +92,24 @@ type Report struct {
 	DuplicateStorms          int64     `json:"duplicate_storms"`
 	DuplicateReplaysVerified int64     `json:"duplicate_replays_verified"`
 	InProgress409Count       int64     `json:"in_progress_409_count"`
+	UnexpectedConflictErrors int64     `json:"unexpected_conflict_errors"`
+	ReplayHeaderErrors       int64     `json:"replay_header_errors"`
 	SplitBrainErrors         int64     `json:"split_brain_errors"`
 	Unexpected422Errors      int64     `json:"unexpected_422_errors"`
 	Server5xxErrors          int64     `json:"server_5xx_errors"`
 	TransportErrors          int64     `json:"transport_errors"`
 	FaultWavesApplied        int64     `json:"fault_waves_applied"`
+	ToxiproxyProxy           string    `json:"toxiproxy_proxy,omitempty"`
 	ToxiproxyToxicApplied    bool      `json:"toxiproxy_toxic_applied"`
 	OK                       bool      `json:"ok"`
 }
 
-var nonAlnumRe = regexp.MustCompile(`[^A-Za-z0-9]`)
-
+// uniqueRefs derives a collision-free ISO 20022 EndToEndId (<= 35 chars, [A-Za-z0-9-])
+// using the first 12 hex characters of SHA-256(runID) plus base-36 seq.
 func uniqueRefs(runID string, seq int) (idempKey, endToEndID string, err error) {
-	safeRun := nonAlnumRe.ReplaceAllString(runID, "")
-	if len(safeRun) > 8 {
-		safeRun = safeRun[len(safeRun)-8:]
-	}
-	if safeRun == "" {
-		safeRun = "0"
-	}
-	tag := "chs-" + safeRun + "-" + strconv.FormatInt(int64(seq), 36)
+	sum := sha256.Sum256([]byte(runID))
+	runHash := hex.EncodeToString(sum[:6]) // 12 lowercase hex chars
+	tag := "chs-" + runHash + "-" + strconv.FormatInt(int64(seq), 36)
 	if len(tag) > 35 {
 		return "", "", fmt.Errorf("generated EndToEndId exceeds 35 chars: %q", tag)
 	}
@@ -122,14 +127,41 @@ func parseDebtorIDs(raw string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("accounts JSON must contain at least one UUID")
 	}
+	for i, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("accounts JSON element %d is blank", i)
+		}
+	}
 	return ids, nil
 }
 
+func isDuplicateStormSeq(seq int, ratio float64) bool {
+	if ratio <= 0 {
+		return false
+	}
+	if ratio >= 1 {
+		return true
+	}
+	return int(float64(seq+1)*ratio) > int(float64(seq)*ratio)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 type sendOutcome struct {
-	statusCode int
-	paymentID  string
-	replay     bool
-	err        error
+	statusCode  int
+	paymentID   string
+	problemCode string
+	replay      bool
+	err         error
 }
 
 func sendPayment(ctx context.Context, client *http.Client, apiURL, idempKey string, reqBody paymentRequest) sendOutcome {
@@ -157,13 +189,23 @@ func sendPayment(ctx context.Context, client *http.Client, apiURL, idempKey stri
 		statusCode: resp.StatusCode,
 		replay:     strings.EqualFold(resp.Header.Get("Idempotent-Replay"), "true"),
 	}
-	if resp.StatusCode == http.StatusCreated {
+	switch resp.StatusCode {
+	case http.StatusCreated:
 		var pr paymentResponse
 		if decErr := json.NewDecoder(resp.Body).Decode(&pr); decErr != nil {
 			out.err = fmt.Errorf("decode 201 body: %w", decErr)
 			return out
 		}
+		if strings.TrimSpace(pr.ID) == "" {
+			out.err = errors.New("201 response missing payment id")
+			return out
+		}
 		out.paymentID = pr.ID
+	case http.StatusConflict:
+		var prob problemResponse
+		if decErr := json.NewDecoder(resp.Body).Decode(&prob); decErr == nil {
+			out.problemCode = prob.Code
+		}
 	}
 	return out
 }
@@ -193,6 +235,9 @@ func setFaultPolicy(ctx context.Context, client *http.Client, bankSimURL string,
 }
 
 func addToxiproxyLatency(ctx context.Context, client *http.Client, toxiproxyURL, proxyName, toxicName string, latencyMS, jitterMS int) error {
+	// Clear any stale toxic left behind by a previously crashed run before re-attaching.
+	removeToxiproxyToxic(ctx, client, toxiproxyURL, proxyName, toxicName)
+
 	body := map[string]any{
 		"name":       toxicName,
 		"type":       "latency",
@@ -244,27 +289,44 @@ var faultWavePolicies = []map[string]any{
 	{"mode": "accept"},
 }
 
+func validateConfig(cfg config) error {
+	if cfg.transfers <= 0 {
+		return errors.New("--transfers must be > 0")
+	}
+	if cfg.concurrency <= 0 {
+		return errors.New("--concurrency must be > 0")
+	}
+	if math.IsNaN(cfg.duplicateRatio) || cfg.duplicateRatio < 0 || cfg.duplicateRatio > 1 {
+		return errors.New("--duplicate-ratio must be in [0, 1]")
+	}
+	if math.IsNaN(cfg.max5xxRatio) || cfg.max5xxRatio < 0 || cfg.max5xxRatio > 1 {
+		return errors.New("--max-5xx-ratio must be in [0, 1]")
+	}
+	if cfg.httpTimeout <= 0 {
+		return errors.New("--http-timeout must be > 0")
+	}
+	if cfg.faultWaves && cfg.faultWaveInterval <= 0 {
+		return errors.New("--fault-wave-interval must be > 0 when --fault-waves is enabled")
+	}
+	return nil
+}
+
 func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error) {
 	debtorIDs, err := parseDebtorIDs(cfg.accountsJSON)
 	if err != nil {
 		return Report{}, err
 	}
-	if cfg.transfers <= 0 {
-		return Report{}, errors.New("--transfers must be > 0")
-	}
-	if cfg.concurrency <= 0 {
-		return Report{}, errors.New("--concurrency must be > 0")
-	}
-	if cfg.duplicateRatio < 0 || cfg.duplicateRatio > 1 {
-		return Report{}, errors.New("--duplicate-ratio must be in [0, 1]")
-	}
-	if cfg.max5xxRatio < 0 || cfg.max5xxRatio > 1 {
-		return Report{}, errors.New("--max-5xx-ratio must be in [0, 1]")
+	if err := validateConfig(cfg); err != nil {
+		return Report{}, err
 	}
 
 	apiURL := strings.TrimRight(cfg.apiURL, "/")
 	bankSimURL := strings.TrimRight(cfg.bankSimURL, "/")
 	toxiproxyURL := strings.TrimRight(cfg.toxiproxyURL, "/")
+	toxiproxyProxy := strings.TrimSpace(cfg.toxiproxyProxy)
+	if toxiproxyProxy == "" {
+		toxiproxyProxy = "redis"
+	}
 
 	transport := &http.Transport{
 		MaxIdleConns:        cfg.concurrency * 2,
@@ -277,30 +339,38 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 	}
 	defer transport.CloseIdleConnections()
 
-	const toxicName = "chaos_vop_latency"
+	toxicName := "chaos_" + toxiproxyProxy + "_latency"
 	toxiproxyApplied := false
 	if toxiproxyURL != "" {
-		if err := addToxiproxyLatency(ctx, client, toxiproxyURL, "vop-service", toxicName, 15, 10); err == nil {
-			toxiproxyApplied = true
-			defer func() {
-				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				removeToxiproxyToxic(cleanCtx, client, toxiproxyURL, "vop-service", toxicName)
-			}()
+		if err := addToxiproxyLatency(ctx, client, toxiproxyURL, toxiproxyProxy, toxicName, 5, 5); err != nil {
+			return Report{}, fmt.Errorf("attach toxiproxy latency on %s: %w", toxiproxyProxy, err)
 		}
-	}
-
-	var faultWavesApplied atomic.Int64
-	faultDone := make(chan struct{})
-	faultCtx, cancelFaults := context.WithCancel(ctx)
-	if cfg.faultWaves && bankSimURL != "" {
+		toxiproxyApplied = true
 		defer func() {
-			cancelFaults()
-			<-faultDone
 			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			_ = setFaultPolicy(cleanCtx, client, bankSimURL, map[string]any{"mode": "accept"})
+			removeToxiproxyToxic(cleanCtx, client, toxiproxyURL, toxiproxyProxy, toxicName)
 		}()
+	}
+
+	var (
+		faultWavesApplied atomic.Int64
+		stopFaultsOnce    sync.Once
+	)
+	faultDone := make(chan struct{})
+	faultCtx, cancelFaults := context.WithCancel(ctx)
+	stopFaultWaves := func() {
+		stopFaultsOnce.Do(func() {
+			cancelFaults()
+			<-faultDone
+			if cfg.faultWaves && bankSimURL != "" {
+				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				_ = setFaultPolicy(cleanCtx, client, bankSimURL, map[string]any{"mode": "accept"})
+			}
+		})
+	}
+	if cfg.faultWaves && bankSimURL != "" {
 		go func() {
 			defer close(faultDone)
 			ticker := time.NewTicker(cfg.faultWaveInterval)
@@ -323,6 +393,7 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 		cancelFaults()
 		close(faultDone)
 	}
+	defer stopFaultWaves()
 
 	var (
 		createdPayments          atomic.Int64
@@ -330,25 +401,26 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 		duplicateStorms          atomic.Int64
 		duplicateReplaysVerified atomic.Int64
 		inProgress409Count       atomic.Int64
+		unexpectedConflictErrors atomic.Int64
+		replayHeaderErrors       atomic.Int64
 		splitBrainErrors         atomic.Int64
 		unexpected422Errors      atomic.Int64
 		server5xxErrors          atomic.Int64
 		transportErrors          atomic.Int64
 	)
 
-	dupModulo := 0
-	if cfg.duplicateRatio > 0 {
-		dupModulo = max(1, int(1.0/cfg.duplicateRatio+0.5))
-	}
-
-	recordNon201 := func(o sendOutcome) {
+	recordError := func(o sendOutcome, allowInProgress409 bool) {
 		if o.err != nil {
 			transportErrors.Add(1)
 			return
 		}
 		switch {
 		case o.statusCode == http.StatusConflict:
-			inProgress409Count.Add(1)
+			if allowInProgress409 && (o.problemCode == "" || o.problemCode == "idempotency_in_progress") {
+				inProgress409Count.Add(1)
+			} else {
+				unexpectedConflictErrors.Add(1)
+			}
 		case o.statusCode == http.StatusUnprocessableEntity:
 			unexpected422Errors.Add(1)
 		case o.statusCode >= 500:
@@ -356,6 +428,34 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 		default:
 			transportErrors.Add(1)
 		}
+	}
+
+	// sendWithTransient5xxRetry retries transient 5xx responses using the exact same
+	// Idempotency-Key (still tallying every 5xx against --max-5xx-ratio).
+	sendWithTransient5xxRetry := func(idempKey string, reqBody paymentRequest, allowInProgress409 bool) sendOutcome {
+		backoffs := []time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}
+		var out sendOutcome
+		for attempt := 0; attempt <= len(backoffs); attempt++ {
+			totalHTTPRequests.Add(1)
+			out = sendPayment(ctx, client, apiURL, idempKey, reqBody)
+			if out.err == nil && out.statusCode >= 500 && attempt < len(backoffs) {
+				server5xxErrors.Add(1)
+				if !sleepContext(ctx, backoffs[attempt]) {
+					return sendOutcome{err: ctx.Err()}
+				}
+				continue
+			}
+			if out.err == nil && allowInProgress409 && out.statusCode == http.StatusConflict &&
+				(out.problemCode == "" || out.problemCode == "idempotency_in_progress") && attempt < len(backoffs) {
+				inProgress409Count.Add(1)
+				if !sleepContext(ctx, backoffs[attempt]) {
+					return sendOutcome{err: ctx.Err()}
+				}
+				continue
+			}
+			return out
+		}
+		return out
 	}
 
 	startedAt := time.Now().UTC()
@@ -386,7 +486,7 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 					RemittanceInfo:  "chaos invariants test",
 				}
 
-				if dupModulo > 0 && seq%dupModulo == 0 {
+				if isDuplicateStormSeq(seq, cfg.duplicateRatio) {
 					duplicateStorms.Add(1)
 					var o1, o2 sendOutcome
 					var dupWG sync.WaitGroup
@@ -411,44 +511,61 @@ func runChaos(ctx context.Context, cfg config, stdout io.Writer) (Report, error)
 							} else if primaryID != o.paymentID {
 								splitBrainErrors.Add(1)
 							}
-						} else if o.statusCode == http.StatusConflict {
-							inProgress409Count.Add(1)
 						} else {
-							recordNon201(o)
+							recordError(o, true)
 						}
 					}
 
-					// If one leg received 409 (in-progress) or both returned 201, ensure replay matches primaryID.
-					if o1.statusCode == http.StatusCreated && o2.statusCode == http.StatusCreated {
-						if o1.paymentID != "" && o1.paymentID == o2.paymentID {
-							createdPayments.Add(1)
+					// Both legs returned valid 201 with matching payment ID.
+					if o1.err == nil && o2.err == nil &&
+						o1.statusCode == http.StatusCreated && o2.statusCode == http.StatusCreated &&
+						o1.paymentID != "" && o1.paymentID == o2.paymentID {
+						createdPayments.Add(1)
+						if o1.replay || o2.replay {
 							duplicateReplaysVerified.Add(1)
+						} else {
+							replayHeaderErrors.Add(1)
 						}
 						continue
 					}
-					if primaryID != "" {
-						createdPayments.Add(1)
-						// Confirm follow-up idempotent replay returns the exact same payment ID.
-						time.Sleep(30 * time.Millisecond)
-						totalHTTPRequests.Add(1)
-						replay := sendPayment(ctx, client, apiURL, idempKey, reqBody)
-						if replay.err == nil && replay.statusCode == http.StatusCreated && replay.paymentID == primaryID && replay.replay {
-							duplicateReplaysVerified.Add(1)
-						} else if replay.err == nil && replay.statusCode == http.StatusCreated && replay.paymentID != primaryID {
-							splitBrainErrors.Add(1)
-						} else {
-							recordNon201(replay)
+
+					// Recover primary creation if both legs hit transient 409/5xx.
+					if primaryID == "" {
+						if !sleepContext(ctx, 30*time.Millisecond) {
+							return
 						}
+						recovered := sendWithTransient5xxRetry(idempKey, reqBody, true)
+						if recovered.err == nil && recovered.statusCode == http.StatusCreated && recovered.paymentID != "" {
+							primaryID = recovered.paymentID
+						} else {
+							recordError(recovered, false)
+							continue
+						}
+					}
+
+					createdPayments.Add(1)
+					if !sleepContext(ctx, 30*time.Millisecond) {
+						return
+					}
+					replay := sendWithTransient5xxRetry(idempKey, reqBody, true)
+					switch {
+					case replay.err != nil || replay.statusCode != http.StatusCreated:
+						recordError(replay, false)
+					case replay.paymentID != primaryID:
+						splitBrainErrors.Add(1)
+					case !replay.replay:
+						replayHeaderErrors.Add(1)
+					default:
+						duplicateReplaysVerified.Add(1)
 					}
 					continue
 				}
 
-				totalHTTPRequests.Add(1)
-				out := sendPayment(ctx, client, apiURL, idempKey, reqBody)
+				out := sendWithTransient5xxRetry(idempKey, reqBody, false)
 				if out.err == nil && out.statusCode == http.StatusCreated && out.paymentID != "" {
 					createdPayments.Add(1)
 				} else {
-					recordNon201(out)
+					recordError(out, false)
 				}
 			}
 		}()
@@ -464,6 +581,7 @@ enqueueLoop:
 	}
 	close(jobs)
 	wg.Wait()
+	stopFaultWaves()
 
 	completedAt := time.Now().UTC()
 	elapsed := completedAt.Sub(startedAt).Seconds()
@@ -485,6 +603,8 @@ enqueueLoop:
 		DuplicateStorms:          duplicateStorms.Load(),
 		DuplicateReplaysVerified: duplicateReplaysVerified.Load(),
 		InProgress409Count:       inProgress409Count.Load(),
+		UnexpectedConflictErrors: unexpectedConflictErrors.Load(),
+		ReplayHeaderErrors:       replayHeaderErrors.Load(),
 		SplitBrainErrors:         splitBrainErrors.Load(),
 		Unexpected422Errors:      unexpected422Errors.Load(),
 		Server5xxErrors:          server5xxErrors.Load(),
@@ -492,44 +612,60 @@ enqueueLoop:
 		FaultWavesApplied:        faultWavesApplied.Load(),
 		ToxiproxyToxicApplied:    toxiproxyApplied,
 	}
+	if toxiproxyApplied {
+		report.ToxiproxyProxy = toxiproxyProxy
+	}
 	fiveXXRate := 0.0
 	if report.TotalHTTPRequests > 0 {
 		fiveXXRate = float64(report.Server5xxErrors) / float64(report.TotalHTTPRequests)
 	}
-	report.OK = report.CreatedPayments == int64(cfg.transfers) &&
+	faultWavesOK := !cfg.faultWaves || bankSimURL == "" || report.FaultWavesApplied > 0
+	report.OK = ctx.Err() == nil &&
+		report.CreatedPayments == int64(cfg.transfers) &&
 		report.SplitBrainErrors == 0 &&
+		report.UnexpectedConflictErrors == 0 &&
+		report.ReplayHeaderErrors == 0 &&
 		report.Unexpected422Errors == 0 &&
 		fiveXXRate <= cfg.max5xxRatio &&
 		report.TransportErrors == 0 &&
-		report.DuplicateReplaysVerified == report.DuplicateStorms
+		report.DuplicateReplaysVerified == report.DuplicateStorms &&
+		faultWavesOK
 
 	_, _ = fmt.Fprintf(stdout,
 		"=== EuroClear Instant Chaos Driver Summary (%s) ===\n"+
 			"transfers_created:       %d / %d (%.1f req/s, %d total HTTP reqs in %.2fs)\n"+
-			"duplicate_storms:        %d verified / %d total (409 in-progress: %d)\n"+
+			"duplicate_storms:        %d verified / %d total (409 in-progress: %d, replay_hdr_err: %d)\n"+
 			"split_brain_errors:      %d\n"+
+			"unexpected_409_errors:   %d\n"+
 			"unexpected_422_errors:   %d\n"+
-			"server_5xx_errors:       %d\n"+
+			"server_5xx_errors:       %d (%.4f%%)\n"+
 			"transport_errors:        %d\n"+
-			"fault_waves_applied:     %d (toxiproxy_applied=%v)\n"+
+			"fault_waves_applied:     %d (toxiproxy_applied=%v proxy=%s)\n"+
 			"driver_ok:               %v\n",
 		report.RunID,
 		report.CreatedPayments, report.TargetTransfers, report.AggregateReqPerSec, report.TotalHTTPRequests, report.DurationSeconds,
-		report.DuplicateReplaysVerified, report.DuplicateStorms, report.InProgress409Count,
-		report.SplitBrainErrors, report.Unexpected422Errors, report.Server5xxErrors, report.TransportErrors,
-		report.FaultWavesApplied, report.ToxiproxyToxicApplied, report.OK,
+		report.DuplicateReplaysVerified, report.DuplicateStorms, report.InProgress409Count, report.ReplayHeaderErrors,
+		report.SplitBrainErrors, report.UnexpectedConflictErrors, report.Unexpected422Errors,
+		report.Server5xxErrors, fiveXXRate*100, report.TransportErrors,
+		report.FaultWavesApplied, report.ToxiproxyToxicApplied, report.ToxiproxyProxy, report.OK,
 	)
 
 	if cfg.outJSON != "" {
 		if mkErr := os.MkdirAll(filepath.Dir(cfg.outJSON), 0o750); mkErr != nil {
 			return report, fmt.Errorf("mkdir report dir: %w", mkErr)
 		}
-		enc, _ := json.MarshalIndent(report, "", "  ")
+		enc, mErr := json.MarshalIndent(report, "", "  ")
+		if mErr != nil {
+			return report, fmt.Errorf("marshal report json: %w", mErr)
+		}
 		if wErr := os.WriteFile(cfg.outJSON, append(enc, '\n'), 0o600); wErr != nil {
 			return report, fmt.Errorf("write report json: %w", wErr)
 		}
 	}
 
+	if ctx.Err() != nil {
+		return report, fmt.Errorf("chaos interrupted: %w", ctx.Err())
+	}
 	if !report.OK {
 		return report, errors.New("chaos invariants driver reported errors")
 	}
@@ -541,9 +677,10 @@ func main() {
 	flag.StringVar(&cfg.apiURL, "api-url", "http://127.0.0.1:28080", "payments-api base URL")
 	flag.StringVar(&cfg.bankSimURL, "bank-sim-url", "http://127.0.0.1:28082", "bank-simulator base URL")
 	flag.StringVar(&cfg.toxiproxyURL, "toxiproxy-url", "", "optional Toxiproxy admin URL (e.g. http://127.0.0.1:28474)")
+	flag.StringVar(&cfg.toxiproxyProxy, "toxiproxy-proxy", "redis", "Toxiproxy proxy name for hot-path latency injection")
 	flag.StringVar(&cfg.accountsJSON, "accounts-json", os.Getenv("LOAD_ACCOUNTS_JSON"), "JSON array of funded debtor account UUIDs")
 	flag.StringVar(&cfg.outJSON, "out-json", "", "optional path to write JSON chaos report")
-	flag.StringVar(&cfg.runID, "run-id", fmt.Sprintf("%d", time.Now().Unix()), "unique run identifier")
+	flag.StringVar(&cfg.runID, "run-id", fmt.Sprintf("%d", time.Now().UnixNano()), "unique run identifier")
 	flag.IntVar(&cfg.transfers, "transfers", 10000, "number of unique SEPA Instant transfers to submit")
 	flag.IntVar(&cfg.concurrency, "concurrency", 64, "concurrent worker goroutines")
 	flag.Float64Var(&cfg.duplicateRatio, "duplicate-ratio", 0.25, "fraction of transfers receiving simultaneous duplicate retry storms")

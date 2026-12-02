@@ -35,8 +35,10 @@ setup: ## Install console dependencies and pre-commit hooks
 .PHONY: lint lint-go lint-rust lint-web lint-infra lint-helm
 lint: lint-go lint-rust lint-web lint-infra lint-helm ## Lint every component
 
-lint-go: ## gofmt + golangci-lint (payments)
+lint-go: ## gofmt + golangci-lint (payments) and chaos driver vet
 	@cd $(PAYMENTS) && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
+	@cd tests/chaos && out="$$(gofmt -l . 2>&1)"; if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
+	@cd tests/chaos && go vet ./...
 	@if command -v golangci-lint >/dev/null; then \
 	  cd $(PAYMENTS) && golangci-lint run; \
 	else \
@@ -98,6 +100,7 @@ test: test-go test-rust test-web ## Run all tests
 
 test-go: ## Go tests with the race detector
 	cd $(PAYMENTS) && go test -race ./...
+	cd tests/chaos && go test -race ./...
 
 test-rust: ## Rust tests (includes 1,000-pair VoP dataset eval)
 	$(CARGO) test --workspace
