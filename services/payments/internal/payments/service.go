@@ -109,11 +109,14 @@ type PostingDTO struct {
 	CreatedAt   time.Time     `json:"created_at"`
 }
 
-// InitiateResult carries the raw JSON response and replay metadata.
+// InitiateResult carries the raw JSON response, replay metadata, and the
+// newly created payment + debtor snapshot (populated on non-replay creation).
 type InitiateResult struct {
 	StatusCode int
 	Body       json.RawMessage
 	Replay     bool
+	Payment    *Payment
+	Debtor     *ledger.Account
 }
 
 // Service coordinates payment validation, idempotency, sanctions checks and ledger holds.
@@ -207,7 +210,10 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 		}, nil
 	}
 
-	var respBody json.RawMessage
+	var (
+		respBody   json.RawMessage
+		createdPay Payment
+	)
 	err = s.ledger.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		paymentID := uuid.New()
 		uetr := uuid.New()
@@ -274,6 +280,7 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 			return err
 		}
 		respBody = body
+		createdPay = pay
 		return nil
 	})
 	if err != nil {
@@ -282,11 +289,40 @@ func (s *Service) Initiate(ctx context.Context, idempotencyKey, traceParent stri
 		return InitiateResult{}, err
 	}
 
+	debtorCopy := debtor
 	return InitiateResult{
 		StatusCode: 201,
 		Body:       respBody,
 		Replay:     false,
+		Payment:    &createdPay,
+		Debtor:     &debtorCopy,
 	}, nil
+}
+
+// EnsureSettlementAccount returns the ID of the SEPA Instant omnibus settlement
+// account (creating a default allow-negative settlement account when absent).
+func (s *Service) EnsureSettlementAccount(ctx context.Context) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM accounts WHERE kind = 'settlement' ORDER BY created_at ASC LIMIT 1
+	`).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("payments: lookup settlement account: %w", err)
+	}
+	acc, err := s.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN:          "ES9121000418450200051332",
+		BIC:           "CAIXESBBXXX",
+		HolderName:    "EuroClear Instant Settlement Omnibus",
+		Kind:          ledger.AccountKindSettlement,
+		AllowNegative: true,
+	})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("payments: create settlement account: %w", err)
+	}
+	return acc.ID, nil
 }
 
 // GetPayment loads a single payment by ID.

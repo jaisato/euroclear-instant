@@ -21,6 +21,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
 )
@@ -55,6 +56,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
+	defer telemetry.Setup(ctx, telemetry.Config{
+		ServiceName:    cfg.ServiceName,
+		ServiceVersion: version.Version,
+		Environment:    cfg.Environment,
+		OTLPEndpoint:   cfg.OTLPEndpoint,
+	}, logger)()
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {

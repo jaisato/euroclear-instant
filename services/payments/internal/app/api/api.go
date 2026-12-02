@@ -20,6 +20,9 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/interceptor"
+	tlog "go.temporal.io/sdk/log"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/fraud"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/idempotency"
@@ -30,9 +33,11 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/workflow"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
 )
 
@@ -61,12 +66,19 @@ type Problem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// WorkflowStarter launches SCTInstPayment workflows when Temporal is wired.
+type WorkflowStarter interface {
+	StartPayment(ctx context.Context, in workflow.PaymentInput) (string, error)
+}
+
 // Dependencies holds optional runtime dependencies for NewHandler.
 type Dependencies struct {
-	Payments *payments.Service
-	Fraud    *fraud.Store
-	VoP      vopclient.Verifier
-	Checkers []health.Checker
+	Payments            *payments.Service
+	Fraud               *fraud.Store
+	VoP                 vopclient.Verifier
+	Starter             WorkflowStarter
+	SettlementAccountID uuid.UUID
+	Checkers            []health.Checker
 }
 
 // Run loads configuration, connects to PostgreSQL when DATABASE_URL is set,
@@ -78,6 +90,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		return err
 	}
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
+	defer telemetry.Setup(ctx, telemetry.Config{
+		ServiceName:    cfg.ServiceName,
+		ServiceVersion: version.Version,
+		Environment:    cfg.Environment,
+		OTLPEndpoint:   cfg.OTLPEndpoint,
+	}, logger)()
 
 	var deps Dependencies
 	if cfg.VOPServiceURL != "" {
@@ -116,6 +134,16 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		deps.Payments = svc
 		deps.Fraud = fraud.NewStore(pool)
 		deps.Checkers = append(deps.Checkers, health.NewChecker("postgres", pool.Ping))
+
+		if cfg.TemporalAddress != "" {
+			tClient, settlementID, err := dialTemporal(ctx, cfg, svc, logger)
+			if err != nil {
+				return err
+			}
+			defer tClient.Close()
+			deps.Starter = workflow.NewStarter(tClient, cfg.TemporalTaskQueue)
+			deps.SettlementAccountID = settlementID
+		}
 	}
 
 	ln, err := listen("tcp", cfg.HTTPAddr)
@@ -129,6 +157,28 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	return err
 }
 
+var dialTemporalClient = client.Dial
+
+func dialTemporal(ctx context.Context, cfg config.Config, svc *payments.Service, logger *slog.Logger) (client.Client, uuid.UUID, error) {
+	settlementID, err := svc.EnsureSettlementAccount(ctx)
+	if err != nil {
+		return nil, uuid.Nil, fmt.Errorf("api: ensure settlement account: %w", err)
+	}
+	opts := client.Options{
+		HostPort:  cfg.TemporalAddress,
+		Namespace: cfg.TemporalNamespace,
+		Logger:    tlog.NewStructuredLogger(logger),
+	}
+	if ic, icErr := telemetry.TemporalInterceptor(); icErr == nil && ic != nil {
+		opts.Interceptors = []interceptor.ClientInterceptor{ic}
+	}
+	tClient, err := dialTemporalClient(opts)
+	if err != nil {
+		return nil, uuid.Nil, fmt.Errorf("api: dial temporal: %w", err)
+	}
+	return tClient, settlementID, nil
+}
+
 // NewHandler builds the chi HTTP router exposed by payments-api.
 func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
 	if logger == nil {
@@ -138,6 +188,7 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
+	r.Use(telemetry.HTTPMiddleware(cfg.ServiceName))
 
 	healthMux := http.NewServeMux()
 	health.NewHandler(2*time.Second, logger, deps.Checkers...).Register(healthMux)
@@ -160,7 +211,12 @@ func NewHandler(cfg config.Config, logger *slog.Logger, deps Dependencies) http.
 	}
 
 	if deps.Payments != nil {
-		h := &paymentHandlers{svc: deps.Payments, logger: logger}
+		h := &paymentHandlers{
+			svc:                 deps.Payments,
+			starter:             deps.Starter,
+			settlementAccountID: deps.SettlementAccountID,
+			logger:              logger,
+		}
 		r.Post("/v1/accounts", h.createAccount)
 		r.Post("/v1/payments", h.createPayment)
 		r.Get("/v1/payments/{id}", h.getPayment)
@@ -210,6 +266,7 @@ func (h *vopHandlers) verifyPayee(w http.ResponseWriter, r *http.Request) {
 		req.BIC = strings.ToUpper(req.BIC)
 	}
 
+	started := time.Now()
 	res, err := h.vop.Verify(r.Context(), req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -229,12 +286,15 @@ func (h *vopHandlers) verifyPayee(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "internal_error", "an unexpected error occurred")
 		return
 	}
+	telemetry.RecordVoPOutcome(r.Context(), string(res.Outcome), res.Degraded, time.Since(started))
 	writeJSON(w, http.StatusOK, res)
 }
 
 type paymentHandlers struct {
-	svc    *payments.Service
-	logger *slog.Logger
+	svc                 *payments.Service
+	starter             WorkflowStarter
+	settlementAccountID uuid.UUID
+	logger              *slog.Logger
 }
 
 type createAccountRequest struct {
@@ -273,15 +333,47 @@ func (h *paymentHandlers) createAccount(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *paymentHandlers) createPayment(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	var req payments.CreateRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 
-	res, err := h.svc.Initiate(r.Context(), r.Header.Get("Idempotency-Key"), r.Header.Get("traceparent"), req)
+	traceParent := strings.TrimSpace(r.Header.Get("traceparent"))
+	if traceParent == "" {
+		traceParent = telemetry.TraceParentFromContext(r.Context())
+	}
+
+	res, err := h.svc.Initiate(r.Context(), r.Header.Get("Idempotency-Key"), traceParent, req)
 	if err != nil {
 		h.writeError(r.Context(), w, err)
 		return
+	}
+	if !res.Replay {
+		telemetry.RecordPaymentOutcome(r.Context(), string(payments.StatusReserved), time.Since(started))
+		if h.starter != nil && res.Payment != nil && res.Debtor != nil {
+			wfIn := workflow.PaymentInput{
+				PaymentID:           res.Payment.ID,
+				UETR:                res.Payment.UETR,
+				EndToEndID:          res.Payment.EndToEndID,
+				DebtorAccountID:     res.Payment.DebtorAccountID,
+				DebtorIBAN:          res.Debtor.IBAN,
+				DebtorBIC:           res.Debtor.BIC,
+				DebtorName:          res.Debtor.HolderName,
+				CreditorIBAN:        res.Payment.CreditorIBAN,
+				CreditorBIC:         res.Payment.CreditorBIC,
+				CreditorName:        res.Payment.CreditorName,
+				SettlementAccountID: h.settlementAccountID,
+				AmountMinor:         res.Payment.AmountMinor,
+				Currency:            res.Payment.Currency,
+				RemittanceInfo:      res.Payment.RemittanceInfo,
+				TraceParent:         traceParent,
+			}
+			if _, startErr := h.starter.StartPayment(r.Context(), wfIn); startErr != nil {
+				h.logger.ErrorContext(r.Context(), "failed to launch payment workflow",
+					"payment_id", res.Payment.ID, "error", startErr)
+			}
+		}
 	}
 	if res.Replay {
 		w.Header().Set("Idempotent-Replay", "true")

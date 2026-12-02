@@ -16,6 +16,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/banksim"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/iso20022"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 )
 
 const maxRunErrLen = 256
@@ -69,10 +70,14 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 		return Report{}, errors.New("recon: statement fetcher not configured")
 	}
 
+	ctx, span := telemetry.Tracer().Start(ctx, "recon.run")
+	defer span.End()
+
 	startedAt := e.now()
 	stmt, err := e.fetcher.FetchStatement(ctx)
 	if err != nil {
 		e.recordFailedRun(ctx, startedAt, err)
+		telemetry.RecordReconciliationRun(ctx, "failed", 0, e.now().Sub(startedAt))
 		return Report{}, fmt.Errorf("%w: %w", ErrStatementFetch, err)
 	}
 
@@ -91,6 +96,7 @@ func (e *Engine) RunOnce(ctx context.Context) (Report, error) {
 	if err := e.persistRun(ctx, run, breaks); err != nil {
 		return Report{}, err
 	}
+	telemetry.RecordReconciliationRun(ctx, run.Status, run.BreakCount, completedAt.Sub(startedAt))
 
 	recent, err := e.listRecentRuns(ctx, 20)
 	if err != nil {

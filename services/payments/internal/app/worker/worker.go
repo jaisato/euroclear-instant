@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/interceptor"
 	tlog "go.temporal.io/sdk/log"
 	sdkworker "go.temporal.io/sdk/worker"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/workflow"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
@@ -57,9 +59,13 @@ func DefaultDialer(opts client.Options) (client.Client, RunnerFactory, error) {
 		return nil, nil, err
 	}
 	return c, func(cli client.Client, queue string, stopTimeout time.Duration) Runner {
-		return sdkworker.New(cli, queue, sdkworker.Options{
+		wOpts := sdkworker.Options{
 			WorkerStopTimeout: stopTimeout,
-		})
+		}
+		if ic, icErr := telemetry.TemporalInterceptor(); icErr == nil && ic != nil {
+			wOpts.Interceptors = []interceptor.WorkerInterceptor{ic}
+		}
+		return sdkworker.New(cli, queue, wOpts)
 	}, nil
 }
 
@@ -85,6 +91,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
+	defer telemetry.Setup(ctx, telemetry.Config{
+		ServiceName:    cfg.ServiceName,
+		ServiceVersion: version.Version,
+		Environment:    cfg.Environment,
+		OTLPEndpoint:   cfg.OTLPEndpoint,
+	}, logger)()
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
@@ -101,11 +113,16 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		return fmt.Errorf("worker: migrate postgres: %w", err)
 	}
 
-	tClient, newRunner, err := dial(client.Options{
+	dialOpts := client.Options{
 		HostPort:  cfg.TemporalAddress,
 		Namespace: cfg.TemporalNamespace,
 		Logger:    tlog.NewStructuredLogger(logger),
-	})
+	}
+	if ic, icErr := telemetry.TemporalInterceptor(); icErr == nil && ic != nil {
+		dialOpts.Interceptors = []interceptor.ClientInterceptor{ic}
+	}
+
+	tClient, newRunner, err := dial(dialOpts)
 	if err != nil {
 		return fmt.Errorf("worker: dial temporal: %w", err)
 	}

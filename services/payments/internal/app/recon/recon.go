@@ -16,6 +16,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/health"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/recon"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 	"github.com/jaisato/euroclear-instant/services/payments/migrations"
@@ -45,6 +46,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
+	defer telemetry.Setup(ctx, telemetry.Config{
+		ServiceName:    cfg.ServiceName,
+		ServiceVersion: version.Version,
+		Environment:    cfg.Environment,
+		OTLPEndpoint:   cfg.OTLPEndpoint,
+	}, logger)()
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
@@ -61,7 +68,9 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 	}
 
 	engine := recon.NewEngine(pool, ledger.NewStore(pool), bankclient.New(cfg.BankSimulatorURL, 0))
-	handler := recon.NewHandler(engine, cfg.Environment, logger, health.NewChecker("postgres", pool.Ping))
+	handler := telemetry.HTTPMiddleware(cfg.ServiceName)(
+		recon.NewHandler(engine, cfg.Environment, logger, health.NewChecker("postgres", pool.Ping)),
+	)
 
 	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {

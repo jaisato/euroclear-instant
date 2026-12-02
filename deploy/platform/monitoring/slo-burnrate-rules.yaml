@@ -1,0 +1,110 @@
+# Google SRE Multi-Window Multi-Burn-Rate SLO recording and alerting rules.
+# SLO Target: 99.9% HTTP API availability (error budget = 0.001 / 43.2m per 30d)
+#             and 100% SEPA Instant resolution under the 10-second EPC SLA.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: euroclear-slo-burnrate-rules
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: euroclear-instant
+    app.kubernetes.io/component: slo-alerting
+data:
+  slo-burnrate.yaml: |
+    groups:
+      - name: euroclear.slo.recording
+        interval: 30s
+        rules:
+          - record: euroclear:http_5xx_error:ratio_rate5m
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[5m])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[5m])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate30m
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[30m])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[30m])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate1h
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[1h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[1h])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate2h
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[2h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[2h])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate6h
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[6h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[6h])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate24h
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[24h])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[24h])), 1e-6)
+          - record: euroclear:http_5xx_error:ratio_rate3d
+            expr: |
+              (sum(rate(euroclear_http_requests_total{status_class="5xx"}[3d])) or vector(0))
+              / clamp_min(sum(rate(euroclear_http_requests_total[3d])), 1e-6)
+
+      - name: euroclear.slo.burnrate.alerts
+        interval: 30s
+        rules:
+          # Fast burn: 14.4x burn rate (consumes 2% of 30d budget in 1h) -> Page immediately.
+          - alert: EuroClearAvailabilityFastBurn
+            expr: |
+              euroclear:http_5xx_error:ratio_rate1h > (14.4 * 0.001)
+              and euroclear:http_5xx_error:ratio_rate5m > (14.4 * 0.001)
+              and sum(increase(euroclear_http_requests_total[5m])) >= 20
+            for: 2m
+            labels:
+              severity: critical
+              slo: availability
+              burn: fast
+            annotations:
+              summary: "EuroClear Instant API fast error-budget burn (>14.4x)"
+              description: "5m and 1h 5xx error ratio exceeds 1.44% (14.4x burn on 99.9% SLO)."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          # Medium burn: 6x burn rate (consumes 5% of 30d budget in 6h) -> Page.
+          - alert: EuroClearAvailabilityMediumBurn
+            expr: |
+              euroclear:http_5xx_error:ratio_rate6h > (6 * 0.001)
+              and euroclear:http_5xx_error:ratio_rate30m > (6 * 0.001)
+              and sum(increase(euroclear_http_requests_total[30m])) >= 50
+            for: 5m
+            labels:
+              severity: critical
+              slo: availability
+              burn: medium
+            annotations:
+              summary: "EuroClear Instant API medium error-budget burn (>6x)"
+              description: "30m and 6h 5xx error ratio exceeds 0.6% (6x burn on 99.9% SLO)."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          # Slow burn: 3x burn rate (10% budget in 24h) -> Ticket.
+          - alert: EuroClearAvailabilitySlowBurn
+            expr: |
+              euroclear:http_5xx_error:ratio_rate24h > (3 * 0.001)
+              and euroclear:http_5xx_error:ratio_rate2h > (3 * 0.001)
+            for: 15m
+            labels:
+              severity: warning
+              slo: availability
+              burn: slow
+            annotations:
+              summary: "EuroClear Instant API slow error-budget burn (>3x)"
+              description: "2h and 24h 5xx error ratio exceeds 0.3% (3x burn on 99.9% SLO)."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"
+
+          # Low burn: 1x sustained burn over 3d -> Ticket.
+          - alert: EuroClearAvailabilitySustainedBurn
+            expr: |
+              euroclear:http_5xx_error:ratio_rate3d > 0.001
+              and euroclear:http_5xx_error:ratio_rate6h > 0.001
+            for: 30m
+            labels:
+              severity: warning
+              slo: availability
+              burn: low
+            annotations:
+              summary: "EuroClear Instant API sustained error-budget burn (>1x over 3d)"
+              description: "Sustained 5xx error ratio above 0.1% will exhaust monthly SLO budget."
+              runbook_url: "docs/runbooks/reconciliation-break-incident.md"

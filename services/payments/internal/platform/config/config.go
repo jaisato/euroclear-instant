@@ -40,6 +40,7 @@ type Config struct {
 	TemporalAddress   string
 	TemporalNamespace string
 	TemporalTaskQueue string
+	OTLPEndpoint      string
 	ShutdownTimeout   time.Duration
 	LogLevel          slog.Level
 }
@@ -49,7 +50,8 @@ type Config struct {
 // Recognised variables: APP_ENV, HTTP_ADDR, DATABASE_URL, REDIS_URL,
 // VOP_SERVICE_URL, VOP_TIMEOUT, BANK_SIMULATOR_URL, KAFKA_BROKERS,
 // TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, TEMPORAL_TASK_QUEUE,
-// SHUTDOWN_TIMEOUT (Go durations) and LOG_LEVEL (debug, info, warn, error).
+// OTEL_EXPORTER_OTLP_ENDPOINT, SHUTDOWN_TIMEOUT (Go durations) and
+// LOG_LEVEL (debug, info, warn, error).
 func Load(service string, getenv Getenv) (Config, error) {
 	if strings.TrimSpace(service) == "" {
 		return Config{}, errors.New("config: service name is required")
@@ -68,6 +70,7 @@ func Load(service string, getenv Getenv) (Config, error) {
 		TemporalAddress:   strings.TrimSpace(getenv("TEMPORAL_ADDRESS")),
 		TemporalNamespace: valueOr(getenv("TEMPORAL_NAMESPACE"), DefaultTemporalNamespace),
 		TemporalTaskQueue: valueOr(getenv("TEMPORAL_TASK_QUEUE"), DefaultTemporalTaskQueue),
+		OTLPEndpoint:      strings.TrimSpace(getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
 		ShutdownTimeout:   DefaultShutdownTimeout,
 		LogLevel:          slog.LevelInfo,
 	}
@@ -90,6 +93,13 @@ func Load(service string, getenv Getenv) (Config, error) {
 		u, err := url.Parse(cfg.BankSimulatorURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return Config{}, errors.New("config: invalid BANK_SIMULATOR_URL: must be an http(s) URL with host")
+		}
+	}
+
+	if cfg.OTLPEndpoint != "" {
+		u, err := url.Parse(cfg.OTLPEndpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, errors.New("config: invalid OTEL_EXPORTER_OTLP_ENDPOINT: must be an http(s) URL with host")
 		}
 	}
 

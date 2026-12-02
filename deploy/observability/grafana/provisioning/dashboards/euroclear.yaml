@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: EuroClear Instant
+    orgId: 1
+    folder: EuroClear Instant
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards/euroclear

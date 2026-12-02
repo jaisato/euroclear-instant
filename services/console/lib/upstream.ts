@@ -1,4 +1,5 @@
 import { getServiceInfo } from "@/lib/config";
+import { exportBffSpan, startChildSpanContext } from "@/lib/telemetry";
 import type { ProblemDetails } from "@/lib/types";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -171,9 +172,17 @@ async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Respon
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
+  const otlpEnabled = Boolean(process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim());
+  const incomingTrace = opts.headers?.traceparent;
+  const span = startChildSpanContext(incomingTrace);
+  // Only mint a child span ID on the wire when this BFF actually exports its span;
+  // otherwise preserve a valid incoming traceparent so downstream traces never reference
+  // an unexported intermediate span ID.
+  const outgoingTrace = !otlpEnabled && incomingTrace ? incomingTrace : span.traceparent;
   const headers: Record<string, string> = {
     Accept: "application/json",
     ...opts.headers,
+    traceparent: outgoingTrace,
   };
   let payload: string | undefined;
   if (opts.body !== undefined) {
@@ -181,7 +190,8 @@ async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Respon
     payload = JSON.stringify(opts.body);
   }
 
-  return fetch(url, {
+  const startMs = Date.now();
+  const response = await fetch(url, {
     method: opts.method,
     headers,
     body: payload,
@@ -189,6 +199,18 @@ async function fetchService(baseUrl: string, opts: ProxyOptions): Promise<Respon
     redirect: "manual",
     signal,
   });
+  if (otlpEnabled) {
+    void exportBffSpan({
+      span,
+      name: `bff ${opts.method} ${opts.path.split("?")[0]}`,
+      method: opts.method,
+      path: opts.path.split("?")[0] ?? opts.path,
+      statusCode: response.status,
+      startMs,
+      endMs: Date.now(),
+    });
+  }
+  return response;
 }
 
 /** Calls the internal payments-api service from server-side BFF route handlers. */

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 )
 
 // PSPClient abstracts ISO 20022 network communication with the receiving PSP
@@ -73,9 +75,11 @@ func (a *Activities) SettlePayment(ctx context.Context, in SettleInput) error {
 	if a.store == nil {
 		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
-	if _, err := a.store.SettlePayment(ctx, in.PaymentID, in.SettlementAccountID, in.Reason, in.TraceParent); err != nil {
+	pay, err := a.store.SettlePayment(ctx, in.PaymentID, in.SettlementAccountID, in.Reason, in.TraceParent)
+	if err != nil {
 		return wrapLedgerActivityError("settle payment", in.PaymentID, err)
 	}
+	telemetry.RecordPaymentOutcome(ctx, string(payments.StatusSettled), elapsedSince(pay.CreatedAt))
 	return nil
 }
 
@@ -85,9 +89,11 @@ func (a *Activities) RevertPayment(ctx context.Context, in RevertInput) error {
 	if a.store == nil {
 		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
-	if _, err := a.store.RevertPayment(ctx, in.PaymentID, in.Reason, in.TraceParent); err != nil {
+	pay, err := a.store.RevertPayment(ctx, in.PaymentID, in.Reason, in.TraceParent)
+	if err != nil {
 		return wrapLedgerActivityError("revert payment", in.PaymentID, err)
 	}
+	telemetry.RecordPaymentOutcome(ctx, string(payments.StatusReverted), elapsedSince(pay.CreatedAt))
 	return nil
 }
 
@@ -97,10 +103,19 @@ func (a *Activities) MarkUncertain(ctx context.Context, in MarkUncertainInput) e
 	if a.store == nil {
 		return temporal.NewNonRetryableApplicationError("activities: payment state store not configured", "CONFIG_ERROR", nil)
 	}
-	if _, err := a.store.MarkUncertain(ctx, in.PaymentID, in.Reason, in.TraceParent); err != nil {
+	pay, err := a.store.MarkUncertain(ctx, in.PaymentID, in.Reason, in.TraceParent)
+	if err != nil {
 		return wrapLedgerActivityError("mark uncertain", in.PaymentID, err)
 	}
+	telemetry.RecordPaymentOutcome(ctx, string(payments.StatusUncertain), elapsedSince(pay.CreatedAt))
 	return nil
+}
+
+func elapsedSince(createdAt time.Time) time.Duration {
+	if createdAt.IsZero() {
+		return -1
+	}
+	return time.Since(createdAt)
 }
 
 func wrapLedgerActivityError(op string, paymentID uuid.UUID, err error) error {

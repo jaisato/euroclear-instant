@@ -26,6 +26,8 @@ pub struct Config {
     /// Optional path to a custom `vop-rules.toml` (`VOP_RULES_PATH`).
     /// Falls back to the embedded rule table when unset.
     pub rules_path: Option<PathBuf>,
+    /// Optional OTLP/HTTP trace endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+    pub otlp_endpoint: Option<String>,
     /// Per-PSP circuit breaker and downstream lookup timeout settings.
     pub circuit_breaker: CircuitBreakerConfig,
 }
@@ -97,6 +99,7 @@ impl Config {
             environment: value("APP_ENV").unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned()),
             shutdown_timeout,
             rules_path: value("VOP_RULES_PATH").map(PathBuf::from),
+            otlp_endpoint: value("OTEL_EXPORTER_OTLP_ENDPOINT"),
             circuit_breaker: CircuitBreakerConfig {
                 failure_threshold,
                 open_cooldown,
@@ -167,6 +170,7 @@ mod tests {
             ("APP_ENV", "prod"),
             ("SHUTDOWN_TIMEOUT", "3s"),
             ("VOP_RULES_PATH", " /etc/vop/rules.toml "),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", " http://otel-lgtm:4318 "),
             ("VOP_CALL_TIMEOUT", "250ms"),
             ("VOP_CB_FAILURE_THRESHOLD", "5"),
             ("VOP_CB_OPEN_COOLDOWN", "30s"),
@@ -176,6 +180,7 @@ mod tests {
         assert_eq!(cfg.environment, "prod");
         assert_eq!(cfg.shutdown_timeout, Duration::from_secs(3));
         assert_eq!(cfg.rules_path, Some(PathBuf::from("/etc/vop/rules.toml")));
+        assert_eq!(cfg.otlp_endpoint.as_deref(), Some("http://otel-lgtm:4318"));
         assert_eq!(cfg.circuit_breaker.call_timeout, Duration::from_millis(250));
         assert_eq!(cfg.circuit_breaker.failure_threshold, 5);
         assert_eq!(cfg.circuit_breaker.open_cooldown, Duration::from_secs(30));

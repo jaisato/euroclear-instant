@@ -14,6 +14,7 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/httpserver"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/logging"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/version"
 )
 
@@ -36,6 +37,12 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 		listen = net.Listen
 	}
 	logger := logging.New(stdout, cfg.LogLevel, cfg.ServiceName, version.Version)
+	defer telemetry.Setup(ctx, telemetry.Config{
+		ServiceName:    cfg.ServiceName,
+		ServiceVersion: version.Version,
+		Environment:    cfg.Environment,
+		OTLPEndpoint:   cfg.OTLPEndpoint,
+	}, logger)()
 
 	ln, err := listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -44,7 +51,7 @@ func Run(ctx context.Context, getenv config.Getenv, stdout io.Writer, listen Lis
 
 	s := sim.New()
 	defer s.Close()
-	srv := httpserver.New(sim.NewHandler(s, cfg.Environment, logger))
+	srv := httpserver.New(telemetry.HTTPMiddleware(cfg.ServiceName)(sim.NewHandler(s, cfg.Environment, logger)))
 	// Allow simulated delays up to MaxLatencyMS (60 s) without WriteTimeout aborting responses.
 	srv.WriteTimeout = 70 * time.Second
 

@@ -37,25 +37,26 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := config.Load("payments-api", env(map[string]string{
-		"APP_ENV":             "production",
-		"HTTP_ADDR":           " 127.0.0.1:9000 ",
-		"DATABASE_URL":        " postgres://ledger:pw@db:5432/ledger ",
-		"REDIS_URL":           " redis://redis:6379/0 ",
-		"VOP_SERVICE_URL":     " http://vop-service:8081 ",
-		"VOP_TIMEOUT":         "450ms",
-		"BANK_SIMULATOR_URL":  " http://bank-simulator:8080 ",
-		"KAFKA_BROKERS":       " redpanda:9092, redpanda-2:9092 ",
-		"TEMPORAL_ADDRESS":    " temporal:7233 ",
-		"TEMPORAL_NAMESPACE":  " sctinst ",
-		"TEMPORAL_TASK_QUEUE": " custom-q ",
-		"SHUTDOWN_TIMEOUT":    "3s",
-		"LOG_LEVEL":           "debug",
+		"APP_ENV":                     "production",
+		"HTTP_ADDR":                   " 127.0.0.1:9000 ",
+		"DATABASE_URL":                " postgres://ledger:pw@db:5432/ledger ",
+		"REDIS_URL":                   " redis://redis:6379/0 ",
+		"VOP_SERVICE_URL":             " http://vop-service:8081 ",
+		"VOP_TIMEOUT":                 "450ms",
+		"BANK_SIMULATOR_URL":          " http://bank-simulator:8080 ",
+		"KAFKA_BROKERS":               " redpanda:9092, redpanda-2:9092 ",
+		"TEMPORAL_ADDRESS":            " temporal:7233 ",
+		"TEMPORAL_NAMESPACE":          " sctinst ",
+		"TEMPORAL_TASK_QUEUE":         " custom-q ",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": " http://otel-lgtm:4318 ",
+		"SHUTDOWN_TIMEOUT":            "3s",
+		"LOG_LEVEL":                   "debug",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.BankSimulatorURL != "http://bank-simulator:8080" || !reflect.DeepEqual(cfg.KafkaBrokers, []string{"redpanda:9092", "redpanda-2:9092"}) || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" {
+	if cfg.Environment != "production" || cfg.HTTPAddr != "127.0.0.1:9000" || cfg.DatabaseURL != "postgres://ledger:pw@db:5432/ledger" || cfg.RedisURL != "redis://redis:6379/0" || cfg.VOPServiceURL != "http://vop-service:8081" || cfg.BankSimulatorURL != "http://bank-simulator:8080" || !reflect.DeepEqual(cfg.KafkaBrokers, []string{"redpanda:9092", "redpanda-2:9092"}) || cfg.TemporalAddress != "temporal:7233" || cfg.TemporalNamespace != "sctinst" || cfg.TemporalTaskQueue != "custom-q" || cfg.OTLPEndpoint != "http://otel-lgtm:4318" {
 		t.Fatalf("unexpected overrides: %+v", cfg)
 	}
 	if cfg.VOPTimeout != 450*time.Millisecond {
@@ -84,6 +85,7 @@ func TestLoadErrors(t *testing.T) {
 		"invalid vop timeout":       {service: "svc", vars: map[string]string{"VOP_TIMEOUT": "0ms"}, wantErr: "invalid VOP_TIMEOUT"},
 		"invalid vop url scheme":    {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "vop-service:8081"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid bank sim url":      {service: "svc", vars: map[string]string{"BANK_SIMULATOR_URL": "ftp://bank:8080"}, wantErr: "invalid BANK_SIMULATOR_URL"},
+		"invalid otlp endpoint":     {service: "svc", vars: map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "grpc://otel:4317"}, wantErr: "invalid OTEL_EXPORTER_OTLP_ENDPOINT"},
 		"invalid kafka broker":      {service: "svc", vars: map[string]string{"KAFKA_BROKERS": "http://redpanda:9092"}, wantErr: "invalid KAFKA_BROKERS"},
 		"malformed vop url":         {service: "svc", vars: map[string]string{"VOP_SERVICE_URL": "://bad"}, wantErr: "invalid VOP_SERVICE_URL"},
 		"invalid redis url scheme":  {service: "svc", vars: map[string]string{"REDIS_URL": "http://redis:6379"}, wantErr: "invalid REDIS_URL"},

@@ -22,10 +22,12 @@ import (
 	"github.com/jaisato/euroclear-instant/services/payments/internal/ledger"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/payments"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/config"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/platform/telemetry"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/sanctions"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/pgtest"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/testutil/redistest"
 	"github.com/jaisato/euroclear-instant/services/payments/internal/vopclient"
+	"github.com/jaisato/euroclear-instant/services/payments/internal/workflow"
 )
 
 func TestMain(m *testing.M) {
@@ -660,5 +662,114 @@ func TestPaymentSanctionsHTTPResponsesAndRedisRunWiring(t *testing.T) {
 	runCancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run: %v", err)
+	}
+}
+
+type stubWorkflowStarter struct {
+	mu      sync.Mutex
+	started []workflow.PaymentInput
+	err     error
+}
+
+func (s *stubWorkflowStarter) StartPayment(_ context.Context, in workflow.PaymentInput) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, in)
+	if s.err != nil {
+		return "", s.err
+	}
+	return workflow.ID(in.DebtorBIC, in.DebtorAccountID, in.EndToEndID), nil
+}
+
+func TestCreatePaymentLaunchesWorkflowWithTraceParent(t *testing.T) {
+	ctx := context.Background()
+	shutdown, err := telemetry.Init(ctx, telemetry.Config{ServiceName: api.ServiceName})
+	if err != nil {
+		t.Fatalf("telemetry init: %v", err)
+	}
+	defer func() { _ = shutdown(ctx) }()
+	pool := pgtest.Shared(t).NewDatabase(t, true)
+	ls := ledger.NewStore(pool)
+	is := idempotency.NewStore(pool)
+	svc := payments.NewService(pool, ls, is, iso20022.DefaultRules())
+
+	settlementID, err := svc.EnsureSettlementAccount(ctx)
+	if err != nil {
+		t.Fatalf("settlement: %v", err)
+	}
+	debtor, err := ls.CreateAccount(ctx, ledger.CreateAccountParams{
+		IBAN: "ES7921000813610123456789", BIC: "CAIXESBBXXX", HolderName: "Alice",
+		Kind: ledger.AccountKindCustomer,
+	})
+	if err != nil {
+		t.Fatalf("debtor: %v", err)
+	}
+	_, err = ls.PostJournal(ctx, ledger.JournalInput{
+		Reference: "seed:wf", Description: "seed",
+		Postings: []ledger.PostingInput{
+			{AccountID: settlementID, AmountMinor: -100_000, Bucket: ledger.BucketAvailable},
+			{AccountID: debtor.ID, AmountMinor: 100_000, Bucket: ledger.BucketAvailable},
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	starter := &stubWorkflowStarter{}
+	h := api.NewHandler(config.Config{ServiceName: api.ServiceName}, nil, api.Dependencies{
+		Payments:            svc,
+		Starter:             starter,
+		SettlementAccountID: settlementID,
+	})
+
+	body := `{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"DE89370400440532013000","creditor_bic":"COBADEFFXXX","creditor_name":"Hans","amount_minor":5000,"end_to_end_id":"E2E-WF-01"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/payments", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "key-wf-01")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(starter.started) != 1 || starter.started[0].SettlementAccountID != settlementID || !strings.HasPrefix(starter.started[0].TraceParent, "00-") {
+		t.Fatalf("unexpected started workflows: %+v", starter.started)
+	}
+
+	// Idempotent replay must not re-start workflow.
+	replayReq := httptest.NewRequest(http.MethodPost, "/v1/payments", strings.NewReader(body))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayReq.Header.Set("Idempotency-Key", "key-wf-01")
+	replayRec := httptest.NewRecorder()
+	h.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusCreated || len(starter.started) != 1 {
+		t.Fatalf("replay should not restart workflow: code=%d started=%d", replayRec.Code, len(starter.started))
+	}
+
+	// Starter failure is logged without rolling back durable payment creation.
+	starter.err = errors.New("temporal unavailable")
+	body2 := `{"debtor_account_id":"` + debtor.ID.String() + `","creditor_iban":"DE89370400440532013000","creditor_bic":"COBADEFFXXX","creditor_name":"Hans","amount_minor":1000,"end_to_end_id":"E2E-WF-02"}`
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/payments", strings.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", "key-wf-02")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusCreated || len(starter.started) != 2 {
+		t.Fatalf("starter failure should still return 201: code=%d started=%d", rec2.Code, len(starter.started))
+	}
+
+	// Exercise Run() Temporal dial path with an unreachable local address.
+	dsn := pool.Config().ConnString()
+	err = api.Run(ctx, func(key string) string {
+		switch key {
+		case "DATABASE_URL":
+			return dsn
+		case "TEMPORAL_ADDRESS":
+			return "127.0.0.1:1"
+		default:
+			return ""
+		}
+	}, &syncBuffer{}, net.Listen)
+	if err == nil || !strings.Contains(err.Error(), "api: dial temporal") {
+		t.Fatalf("expected temporal dial error, got %v", err)
 	}
 }

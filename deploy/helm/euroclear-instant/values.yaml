@@ -74,6 +74,10 @@ services:
         value: ":8080"
       - name: VOP_SERVICE_URL
         value: "http://{{ include \"euroclear-instant.fullname\" . }}-vop-service:8081"
+      - name: TEMPORAL_ADDRESS
+        value: "{{ .Values.global.temporalAddress }}"
+      - name: TEMPORAL_NAMESPACE
+        value: "{{ .Values.global.temporalNamespace }}"
     resources:
       requests:
         cpu: 100m

@@ -135,9 +135,12 @@ metadata:
     {{- include "euroclear-instant.labels" . | nindent 4 }}
 spec:
   podSelector:
-    matchLabels:
-      app.kubernetes.io/name: payments-worker
-      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - payments-api
+          - payments-worker
   policyTypes:
     - Egress
   egress:
