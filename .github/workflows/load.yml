@@ -42,7 +42,7 @@ jobs:
   k6-load:
     name: k6 Load & Timeout Verification
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       SCENARIO: ${{ inputs.scenario || 'both' }}
       TPS: ${{ inputs.tps || '20' }}
@@ -50,6 +50,8 @@ jobs:
       P999_TARGET_MS: ${{ inputs.p999_target_ms || '250' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -80,6 +82,12 @@ jobs:
           path: tests/load/results/*.json
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Service logs on failure
+        if: failure()
+        run: |
+          docker compose -f deploy/compose/compose.yaml \
+            --profile infra --profile apps logs --no-color --tail=200
 
       - name: Tear down Compose stack
         if: always()

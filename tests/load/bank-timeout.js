@@ -6,18 +6,24 @@ import {
   PARTITION_BENEFICIARY,
   TIMEOUT_12S_BENEFICIARY,
   formatSummary,
+  getHeaderInsensitive,
   initiatePayment,
   parseDebtorIds,
+  parsePositiveInt,
   pollPaymentResolution,
   uniquePaymentRefs,
 } from "./lib/sepa.js";
 
 const API_BASE_URL = (__ENV.API_BASE_URL || "http://127.0.0.1:28080").replace(/\/+$/, "");
 const BANK_SIM_URL = (__ENV.BANK_SIM_URL || "http://127.0.0.1:28082").replace(/\/+$/, "");
-const ITERATIONS_PER_SCENARIO = Number.parseInt(__ENV.TIMEOUT_ITERATIONS || "10", 10);
-const VUS_PER_SCENARIO = Number.parseInt(__ENV.TIMEOUT_VUS || "5", 10);
+const ITERATIONS_PER_SCENARIO = parsePositiveInt(__ENV.TIMEOUT_ITERATIONS, 10, "TIMEOUT_ITERATIONS");
+const VUS_PER_SCENARIO = Math.min(
+  ITERATIONS_PER_SCENARIO,
+  parsePositiveInt(__ENV.TIMEOUT_VUS, 5, "TIMEOUT_VUS"),
+);
+const P999_TARGET_MS = parsePositiveInt(__ENV.P999_TARGET_MS, 250, "P999_TARGET_MS");
 const SUMMARY_JSON_PATH = __ENV.SUMMARY_JSON_PATH || "";
-const RUN_ID = (__ENV.RUN_ID || String(Date.now())).slice(-8);
+const RUN_ID = __ENV.RUN_ID || String(Date.now());
 
 const DEBTOR_IDS = parseDebtorIds(__ENV.LOAD_ACCOUNTS_JSON || "");
 
@@ -40,8 +46,8 @@ export const options = {
       iterations: ITERATIONS_PER_SCENARIO,
       maxDuration: "90s",
     },
-    // 2. Receiving bank hangs 12 s (> 10 s SLA) -> Temporal marks uncertain before 10 s
-    //    and reconciles late ACCP via pacs.028 + pacs.004 return without duplicates.
+    // 2. Receiving bank hangs 12 s (> 10 s SLA) -> SendPacs008 times out at 9 s, Temporal
+    //    marks `uncertain` strictly before 10 s (keeping hold protected), and resolves via pacs.028.
     timeout_12s_sla_protection: {
       executor: "shared-iterations",
       exec: "timeout12sProtection",
@@ -51,6 +57,8 @@ export const options = {
     },
   },
   thresholds: {
+    http_req_failed: ["rate<0.001"],
+    sepa_payment_init_ms: [`p(99.9)<${P999_TARGET_MS}`],
     sepa_reverted_before_10s: ["rate==1"],
     sepa_timeout12s_sla_guarded: ["rate==1"],
     sepa_timeout_errors_total: ["count==0"],
@@ -81,6 +89,20 @@ export function setup() {
   return { configured: true };
 }
 
+function verifyIdempotentReplay(debtorId, beneficiary, amountMinor, refs, originalId) {
+  const replayRes = initiatePayment(API_BASE_URL, debtorId, beneficiary, amountMinor, refs);
+  const replayOk = check(replayRes, {
+    "idempotent replay returns 201": (r) => r.status === 201,
+    "idempotent replay returns same payment id": (r) =>
+      r.status === 201 && r.json("id") === originalId,
+    "idempotent replay sets header": (r) =>
+      getHeaderInsensitive(r.headers, "Idempotent-Replay") === "true",
+  });
+  if (!replayOk) {
+    duplicateOrErrorCount.add(1);
+  }
+}
+
 export function partitionReversion() {
   const iter = exec.scenario.iterationInTest;
   const debtorId = DEBTOR_IDS[iter % DEBTOR_IDS.length];
@@ -95,20 +117,9 @@ export function partitionReversion() {
     return;
   }
 
-  // Send an intentional duplicate retry with the exact same Idempotency-Key
-  // to verify 0 duplicate payments under fault conditions.
-  const replayRes = initiatePayment(API_BASE_URL, debtorId, PARTITION_BENEFICIARY, 2500, refs);
-  const replayOk = check(replayRes, {
-    "idempotent replay returns 201": (r) => r.status === 201,
-    "idempotent replay returns same payment id": (r) =>
-      r.status === 201 && r.json("id") === payRes.json("id"),
-    "idempotent replay sets header": (r) => r.headers["Idempotent-Replay"] === "true",
-  });
-  if (!replayOk) {
-    duplicateOrErrorCount.add(1);
-  }
-
   const paymentId = payRes.json("id");
+  verifyIdempotentReplay(debtorId, PARTITION_BENEFICIARY, 2500, refs, paymentId);
+
   const outcome = pollPaymentResolution(API_BASE_URL, paymentId, startedAtMs, 10000, 0.25);
   e2eSettlementDuration.add(outcome.durationMs);
 
@@ -137,15 +148,18 @@ export function timeout12sProtection() {
   }
 
   const paymentId = payRes.json("id");
-  // Wait up to 25s so Temporal's 10s SLA deadline fires (marking uncertain < 10s),
-  // followed by pacs.028 reconciliation once the bank commits late at 12s.
-  const outcome = pollPaymentResolution(API_BASE_URL, paymentId, startedAtMs, 25000, 0.3);
+  verifyIdempotentReplay(debtorId, TIMEOUT_12S_BENEFICIARY, 3500, refs, paymentId);
+
+  // Poll at 150 ms so the brief `uncertain` window (~9.0 s -> ~10.3 s) is observed
+  // reliably, proving Temporal enforced the < 10 s SLA deadline rather than fast-path settling.
+  const outcome = pollPaymentResolution(API_BASE_URL, paymentId, startedAtMs, 25000, 0.15);
   e2eSettlementDuration.add(outcome.durationMs);
 
   const ok = check(outcome, {
+    "timeout_12s transitioned through uncertain": (o) => o.sawUncertain === true,
     "timeout_12s resolved cleanly": (o) => o.status === "reverted" || o.status === "settled",
-    "timeout_12s protected by <10s SLA deadline": (o) =>
-      o.leftReservedMs !== null && o.leftReservedMs < 10000,
+    "timeout_12s SLA guard fired before 12s bank hang (8s..11.5s)": (o) =>
+      o.leftReservedMs !== null && o.leftReservedMs >= 8000 && o.leftReservedMs < 11500,
   });
   timeout12sSlaGuarded.add(ok ? 1 : 0);
   if (!ok) {

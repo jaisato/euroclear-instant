@@ -32,7 +32,11 @@ if ! [[ "${TARGET_BALANCE_MINOR}" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 run_psql() {
-  if [[ -n "${DATABASE_URL:-}" ]] && command -v psql >/dev/null 2>&1; then
+  if [[ -n "${DATABASE_URL:-}" ]]; then
+    if ! command -v psql >/dev/null 2>&1; then
+      echo "seed-load-accounts: DATABASE_URL is set but 'psql' is not installed" >&2
+      exit 1
+    fi
     psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -v target_balance="${TARGET_BALANCE_MINOR}" "$@"
   else
     docker compose -f "${COMPOSE_FILE}" exec -T postgres \
@@ -40,8 +44,10 @@ run_psql() {
   fi
 }
 
-SQL="$(cat <<'EOSQL'
+run_psql -q >/dev/null <<'EOSQL'
 BEGIN;
+
+SELECT set_config('seed.target_balance', :'target_balance', true);
 
 -- 1. Ensure the SEPA Instant settlement omnibus exists (allow_negative = TRUE).
 INSERT INTO accounts (id, iban, bic, holder_name, currency, kind, allow_negative)
@@ -54,19 +60,19 @@ VALUES (
   'settlement',
   TRUE
 )
-ON CONFLICT (iban) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO account_heads (account_id, last_seq, available_minor, held_minor, allow_negative)
 SELECT id, 0, 0, 0, allow_negative
   FROM accounts
- WHERE iban = 'ES9121000418450200051332'
+ WHERE kind = 'settlement'
 ON CONFLICT (account_id) DO NOTHING;
 
 -- 2. Ensure 20 deterministic customer accounts with valid ISO 13616 ES IBANs exist.
 CREATE TEMP TABLE _seed_customers (
-  ord  INT  NOT NULL,
-  id   UUID NOT NULL,
-  iban TEXT NOT NULL,
+  ord         INT  NOT NULL,
+  id          UUID NOT NULL,
+  iban        TEXT NOT NULL,
   holder_name TEXT NOT NULL
 ) ON COMMIT DROP;
 
@@ -95,7 +101,7 @@ INSERT INTO _seed_customers (ord, id, iban, holder_name) VALUES
 INSERT INTO accounts (id, iban, bic, holder_name, currency, kind, allow_negative)
 SELECT id, iban, 'CAIXESBBXXX', holder_name, 'EUR', 'customer', FALSE
   FROM _seed_customers
-ON CONFLICT (iban) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 INSERT INTO account_heads (account_id, last_seq, available_minor, held_minor, allow_negative)
 SELECT a.id, 0, 0, 0, a.allow_negative
@@ -103,7 +109,9 @@ SELECT a.id, 0, 0, 0, a.allow_negative
   JOIN _seed_customers sc ON sc.iban = a.iban
 ON CONFLICT (account_id) DO NOTHING;
 
--- 3. Top up any customer account below :target_balance via balanced double-entry journals.
+-- 3. Top up any customer account below target_balance via balanced double-entry journals.
+-- Acquire all 21 account_heads row locks ONCE upfront in global ascending account_id order
+-- to match ledger.postJournalTx and prevent cross-iteration AB-BA deadlocks.
 DO $$
 DECLARE
   v_target      BIGINT := current_setting('seed.target_balance')::BIGINT;
@@ -120,19 +128,25 @@ BEGIN
    ORDER BY created_at ASC
    LIMIT 1;
 
+  IF v_omnibus_id IS NULL THEN
+    RAISE EXCEPTION 'seed-load-accounts: settlement omnibus account not found';
+  END IF;
+
+  PERFORM 1
+    FROM account_heads
+   WHERE account_id = v_omnibus_id
+      OR account_id IN (
+           SELECT a.id FROM accounts a JOIN _seed_customers sc ON sc.iban = a.iban
+         )
+   ORDER BY account_id ASC
+     FOR UPDATE;
+
   FOR v_rec IN
     SELECT a.id AS account_id, a.iban
       FROM accounts a
       JOIN _seed_customers sc ON sc.iban = a.iban
      ORDER BY sc.ord ASC
   LOOP
-    -- Lock heads in deterministic UUID order to prevent deadlocks with concurrent payments.
-    PERFORM 1
-      FROM account_heads
-     WHERE account_id IN (v_omnibus_id, v_rec.account_id)
-     ORDER BY account_id ASC
-       FOR UPDATE;
-
     SELECT GREATEST(0, v_target - available_minor), last_seq
       INTO v_delta, v_cust_seq
       FROM account_heads
@@ -173,13 +187,9 @@ END $$;
 
 COMMIT;
 EOSQL
-)"
-
-# Run the seeding transaction with the target balance passed as a session setting.
-run_psql -q -c "SET seed.target_balance = '${TARGET_BALANCE_MINOR}'; ${SQL}"
 
 ACCOUNTS_JSON="$(run_psql -tAc "
-SELECT json_agg(a.id ORDER BY a.iban)::text
+SELECT json_agg(a.id ORDER BY a.id)::text
   FROM accounts a
  WHERE a.iban IN (
    'ES9221000418450200000001','ES6521000418450200000002','ES3821000418450200000003','ES1121000418450200000004',

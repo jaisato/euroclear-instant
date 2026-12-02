@@ -6,6 +6,8 @@ import {
   formatSummary,
   initiatePayment,
   parseDebtorIds,
+  parsePositiveInt,
+  parseUnitRate,
   pollPaymentResolution,
   uniquePaymentRefs,
   verifyVoP,
@@ -13,20 +15,26 @@ import {
 
 const API_BASE_URL = (__ENV.API_BASE_URL || "http://127.0.0.1:28080").replace(/\/+$/, "");
 const SMOKE = __ENV.SMOKE === "1" || __ENV.SMOKE === "true";
-const TPS = Number.parseInt(__ENV.TPS || (SMOKE ? "20" : "300"), 10);
+const TPS = parsePositiveInt(__ENV.TPS, SMOKE ? 20 : 300, "TPS");
 const DURATION = __ENV.DURATION || (SMOKE ? "15s" : "10m");
-const PRE_ALLOCATED_VUS = Number.parseInt(
-  __ENV.PRE_ALLOCATED_VUS || (SMOKE ? "16" : "64"),
-  10,
+const PRE_ALLOCATED_VUS = parsePositiveInt(
+  __ENV.PRE_ALLOCATED_VUS,
+  SMOKE ? 16 : 64,
+  "PRE_ALLOCATED_VUS",
 );
-const MAX_VUS = Number.parseInt(__ENV.MAX_VUS || (SMOKE ? "64" : "256"), 10);
-const P999_TARGET_MS = Number.parseInt(__ENV.P999_TARGET_MS || "250", 10);
+const MAX_VUS = Math.max(
+  PRE_ALLOCATED_VUS,
+  parsePositiveInt(__ENV.MAX_VUS, SMOKE ? 64 : 256, "MAX_VUS"),
+);
+const P999_TARGET_MS = parsePositiveInt(__ENV.P999_TARGET_MS, 250, "P999_TARGET_MS");
 const CHECK_VOP = (__ENV.CHECK_VOP || "true") !== "false";
-const POLL_SAMPLE_RATE = Number.parseFloat(
-  __ENV.POLL_SAMPLE_RATE || (TPS <= 50 ? "1.0" : "0.1"),
+const POLL_SAMPLE_RATE = parseUnitRate(
+  __ENV.POLL_SAMPLE_RATE,
+  TPS <= 50 ? 1.0 : 0.1,
+  "POLL_SAMPLE_RATE",
 );
 const SUMMARY_JSON_PATH = __ENV.SUMMARY_JSON_PATH || "";
-const RUN_ID = (__ENV.RUN_ID || String(Date.now())).slice(-8);
+const RUN_ID = __ENV.RUN_ID || String(Date.now());
 
 const DEBTOR_IDS = parseDebtorIds(__ENV.LOAD_ACCOUNTS_JSON || "");
 
@@ -64,22 +72,32 @@ export const options = {
 };
 
 export function setup() {
-  // Warm up pgxpool, Redis sanctions cache and Temporal gRPC channel before timed measurement.
+  // Warm up pgxpool, Redis sanctions cache and Temporal gRPC channel before timed measurement,
+  // failing fast if the target stack is unhealthy (e.g., 503 sanctions_unavailable).
   if (CHECK_VOP) {
-    verifyVoP(API_BASE_URL, BENEFICIARIES[0]);
+    const vopRes = verifyVoP(API_BASE_URL, BENEFICIARIES[0]);
+    if (vopRes.status !== 200) {
+      throw new Error(`warmup VoP failed: HTTP ${vopRes.status} ${vopRes.body}`);
+    }
   }
+  const safeRun = String(RUN_ID).replace(/[^A-Za-z0-9]/g, "").slice(-8) || "0";
   const warmupRefs = {
-    idempotencyKey: `idem-k6w-${RUN_ID}`,
-    endToEndId: `k6w-${RUN_ID}`.slice(0, 35),
+    idempotencyKey: `idem-k6w-${safeRun}`,
+    endToEndId: `k6w-${safeRun}`,
   };
-  initiatePayment(API_BASE_URL, DEBTOR_IDS[0], BENEFICIARIES[0], 100, warmupRefs);
+  const payRes = initiatePayment(API_BASE_URL, DEBTOR_IDS[0], BENEFICIARIES[0], 100, warmupRefs);
+  if (payRes.status !== 201) {
+    throw new Error(`warmup payment failed: HTTP ${payRes.status} ${payRes.body}`);
+  }
 }
 
 export default function () {
   const iter = exec.scenario.iterationInTest;
   const debtorId = DEBTOR_IDS[iter % DEBTOR_IDS.length];
   const beneficiary = BENEFICIARIES[iter % BENEFICIARIES.length];
-  const amountMinor = 100 + (iter % 2500); // EUR 1.00 .. EUR 26.00 (below fraud velocity threshold per transfer)
+  // EUR 1.00 .. EUR 26.00 (below the EUR 5,000 HIGH_VALUE_TRANSFER threshold per transfer;
+  // high-velocity fraud rules remain active asynchronously via Redpanda CDC).
+  const amountMinor = 100 + (iter % 2500);
 
   if (CHECK_VOP) {
     const vopRes = verifyVoP(API_BASE_URL, beneficiary);
