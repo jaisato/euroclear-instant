@@ -1,5 +1,7 @@
 name: Load Tests (k6)
 
+# Manual only: a weekly cron would bill ~10 minutes per run on unchanged code. Run it before a
+# release or after touching the payment flow (`gh workflow run load.yml`).
 on:
   workflow_dispatch:
     inputs:
@@ -27,9 +29,6 @@ on:
         required: false
         default: "250"
         type: string
-  schedule:
-    # Every Sunday at 03:00 UTC.
-    - cron: "0 3 * * 0"
 
 concurrency:
   group: load-${{ github.ref }}

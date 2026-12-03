@@ -2,6 +2,8 @@ name: PR title
 
 # Separate workflow so editing a PR title re-runs only this check, without
 # re-triggering (and skipping) the component jobs aggregated by `ci-ok`.
+# Keep `synchronize`: `pr-title` is a required check of the `main-protection` ruleset and required
+# checks are read from the PR head commit, so a push without this run leaves the PR blocked.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]

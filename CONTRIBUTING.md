@@ -23,6 +23,12 @@
 the relevant jobs; skipped jobs count as passing for `ci-ok`. Each job writes its coverage table
 to the run summary.
 
+Pushes to `main` use the same path filters (plus the Compose smoke for any service change); a
+manual run (`workflow_dispatch`) executes every job. Container images are not built on every
+merge: `release.yml` dispatches `images.yml` on the tag of each release-please release, and
+`deploy.yml` deploys that build once the `production` environment secrets exist. The chaos and
+load suites run on demand only (`gh workflow run chaos.yml`, `gh workflow run load.yml`).
+
 Excluded from coverage: generated code and the thin `main` wiring entrypoints, which only call
 testable `Run`/`serve` functions (see ADR-0007, planned).
 

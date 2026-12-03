@@ -9,22 +9,47 @@ concurrency:
   group: release-please
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   release-please:
     name: Release Please
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      # With `github.token` the new tag emits no push event, so `images.yml` must be dispatched;
+      # with `RELEASE_PLEASE_TOKEN` the tag push triggers it and a dispatch would build twice.
+      dispatch_images: ${{ steps.release.outputs.release_created == 'true' && secrets.RELEASE_PLEASE_TOKEN == '' }}
     steps:
       # Configure repository secret `RELEASE_PLEASE_TOKEN` (fine-grained PAT or GitHub App token
       # with contents:write + pull-requests:write) so Release PRs automatically trigger `ci-ok` /
       # `pr-title` checks and pushed `v*.*.*` tags trigger `.github/workflows/images.yml`.
       # Falls back to `github.token` when the secret is not yet provisioned.
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  images:
+    name: Dispatch Images for the release tag
+    needs: release-please
+    if: needs.release-please.outputs.dispatch_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Own job so the dispatch permission never reaches the release-please step.
+    permissions:
+      actions: write
+    steps:
+      # workflow_dispatch is one of the two events GITHUB_TOKEN is allowed to trigger. Running on
+      # the tag ref keeps GITHUB_REF_TYPE=tag, so images.yml publishes the semver tag unchanged.
+      - name: Run images.yml on the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/images.yml/dispatches" -f "ref=${TAG_NAME}"

@@ -1,5 +1,7 @@
 name: Chaos & Invariants Suite
 
+# Manual only: a weekly cron would bill ~10 minutes per run on unchanged code. Run it before a
+# release or after touching the payment flow (`gh workflow run chaos.yml`).
 on:
   workflow_dispatch:
     inputs:
@@ -18,9 +20,6 @@ on:
         required: false
         default: "2"
         type: string
-  schedule:
-    # Every Sunday at 04:00 UTC.
-    - cron: "0 4 * * 0"
 
 concurrency:
   group: chaos-${{ github.ref }}
