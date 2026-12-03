@@ -1,14 +1,16 @@
 name: Deploy Production
 
 on:
+  # Chained after `Images`, which now runs for release tags (and manual runs), not for every push
+  # to main. No `branches` filter here: a release build runs on the tag ref, so the job-level
+  # `if` below decides from `workflow_run.head_branch` (`main` or the `v*` tag name).
   workflow_run:
     workflows: ["Images"]
     types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Image tag to deploy (defaults to sha-<short_sha>)"
+        description: "Image tag to deploy, e.g. 0.5.0 (default sha-<short_sha> exists only if Images ran for that commit)"
         required: false
         type: string
       dry_run:
@@ -38,7 +40,10 @@ jobs:
     name: Deploy to Hetzner k3s
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.head_branch == 'main' ||
+      startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     environment:
       name: production

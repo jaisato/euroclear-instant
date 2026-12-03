@@ -1,8 +1,11 @@
 name: Images
 
+# Built for releases and on demand, not on every push to main: the 7-image matrix bills ~26
+# minutes per run. `release.yml` dispatches this workflow on the tag it creates, because tags
+# created with GITHUB_TOKEN emit no push event; a tag pushed by a person or a PAT triggers it
+# directly. A manual run on `main` publishes `sha-<short_sha>` and `latest`.
 on:
   push:
-    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
 
