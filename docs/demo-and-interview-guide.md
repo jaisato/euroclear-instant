@@ -14,13 +14,17 @@ This guide provides:
 # 1. Boot the full stack (infra + apps + Grafana LGTM observability)
 make up
 
-# 2. Seed a funded demo debtor account (UUID 11111111-1111-4111-8111-111111111111)
-#    or use scripts/seed-load-accounts.sh, then run one EU sanctions pre-screening pass:
+# 2. Seed funded demo debtor accounts (10000000-0000-4000-8000-000000000001..000020)
+#    and then run one EU sanctions pre-screening pass:
+./scripts/seed-load-accounts.sh
 make sanctions-run
 
 # 3. Verify all services and Grafana are healthy
 OBS=1 make smoke
 ```
+
+> [!TIP]
+> `scripts/seed-load-accounts.sh` creates 20 funded debtor accounts (`10000000-0000-4000-8000-000000000001` through `...000020`). Paste `10000000-0000-4000-8000-000000000001` into the Console's **Debtor Account ID** field (replacing the placeholder `11111111-1111-4111-8111-111111111111` in `presets.ts`), or create your own debtor account via `POST /v1/accounts`.
 
 Open the local UIs:
 - **EuroClear Instant Console:** `http://localhost:23000` (or `https://euroclear-instant.jasato.com` when deployed to production)
@@ -30,32 +34,32 @@ Open the local UIs:
 
 ### Demo Sequence (5 Scenarios in 90 Seconds)
 
-All five presets are preloaded in [presets.ts](../services/console/lib/presets.ts) and backed by [directory.rs](../services/vop/crates/vop-service/src/directory.rs):
+Five quick-select presets are preloaded in [presets.ts](../services/console/lib/presets.ts) and backed by [directory.rs](../services/vop/crates/vop-service/src/directory.rs) (the 4 VoP scenarios below plus a 5th **Trading Name (Legal)** preset matching `"Inditex"` against `"Industria de Diseño Textil, S.A."` on `ES9121000418450200051332`):
 
 1. **`MTCH` Happy Path (< 200 ms E2E):**
    - Select **Exact Match (`MTCH`)** (`María García López`, `ES7921000813610123456789`, `CAIXESBBXXX`, `€250.00`).
-   - Click **Verify Payee (VoP)** -> green `MTCH` badge in `VopResultCard.tsx` (`rules_version: 2.0.0-sim`).
-   - Click **Execute Instant Transfer** -> `PaymentLiveStatus.tsx` streams status over SSE (`/api/payments/[id]/stream`) from `reserved` to `settled` with the generated **UETR** and **EndToEndId**.
-   - Open `LedgerAuditPanel.tsx` -> observe the exact two immutable double-entry journals (`reserve` and `settle`) summing to `0 €` across `debtor/available`, `debtor/held`, and `settlement/available`.
+   - Click **1. Verify Payee (VoP)** -> green `MTCH` badge in `VopResultCard.tsx` showing sub-millisecond `latency_us` (with `rules_version: 2.0.0-sim` returned in the `/api/vop` JSON payload).
+   - Click **2. Authorise & Send Instant Transfer** -> `PaymentLiveStatus.tsx` streams status over SSE (`/api/payments/[id]/stream`) from `reserved` to `settled` with the generated **UETR** and **EndToEndId**.
+   - Open `LedgerAuditPanel.tsx` -> observe the exact two immutable double-entry journals (`SEPA Instant hold ...` / `hold:` and `SEPA Instant settle ...` / `settle:`) summing to `0 €` across `debtor/available`, `debtor/held`, and `settlement/available`.
 
 2. **`CMTC` Close Match with EPC Suggested Name:**
    - Select **Close Match (`CMTC`)** (`Maria Garcia` -> registered holder `María García López`).
-   - Click **Verify Payee** -> amber warning displays `suggested_name: "María García López"` with a one-click button to adopt the registered name (or explicitly acknowledge liability).
+   - Click **1. Verify Payee (VoP)** -> amber warning displays `suggested_name: "María García López"` with a one-click button to adopt the registered name (or explicitly acknowledge liability).
 
 3. **`NMTC` APP-Fraud Liability Gate (Anti-Enumeration):**
    - Select **Name Mismatch (`NMTC`)** (`Max Mustermann` on `DE89370400440532013000`, `COBADEFFXXX`).
-   - Click **Verify Payee** -> red `NMTC` alert: `suggested_name` is **omitted** and internal `score` is **withheld** to prevent name enumeration / hill-climbing. The submit button stays disabled until the payer explicitly checks the liability acknowledgement box.
+   - Click **1. Verify Payee (VoP)** -> red `NMTC` alert: `suggested_name` is **omitted** and internal `score` is **withheld** to prevent name enumeration / hill-climbing. The submit button stays disabled until the payer explicitly checks the liability acknowledgement box.
 
 4. **`NOAP` Per-PSP Circuit Breaker Degradation ([ADR-0004](adr/0004-uncertain-outcome-protocol-vop-degradation.md)):**
    - Select **PSP Degraded (`NOAP`)** (`DE44500105175407324931`, `FAILDEFFXXX`).
-   - Click **Verify Payee** -> `vop-service` degrades cleanly to `NOAP` (`degraded: true`, `reason_code: PSP_UNAVAILABLE` / `CIRCUIT_OPEN`) without blocking healthy Spanish/German banks.
+   - Click **1. Verify Payee (VoP)** -> `vop-service` degrades cleanly to `NOAP` (`degraded: true`: calls 1–2 return `reason_code: PSP_UNAVAILABLE`, and call 3+ short-circuits immediately with `CIRCUIT_OPEN`) without blocking healthy Spanish/German banks.
 
 5. **12-Second Receiving-Bank Timeout & Distributed Trace:**
-   - In `FaultInjectorPanel.tsx` (backed by `/api/faults` -> `bank-simulator` `PUT /admin/faults`), set mode to **`timeout_12s`** (or **`partition`**) for `CAIXESBBXXX` and submit a transfer.
+   - In `FaultInjectorPanel.tsx` (backed by `/api/faults` -> `bank-simulator` `PUT /admin/faults`), click the global **`12s Timeout (pacs.004)`** (or **`Partition (NOOR)`**) preset — or apply a per-BIC rule via `PUT /api/faults` (`by_bic`) — and submit a transfer.
    - Watch the live SLA timer in `PaymentLiveStatus.tsx`: at 9 s, `SendPacs008` times out without blind retry; Temporal transitions the payment to **`uncertain`** (keeping the debtor hold `active` so funds cannot be double-spent) and resolves it via **`pacs.028`** (`InquirePacs028`) -> either `reverted` (on `RJCT`/`NOOR`) or settled-once + `pacs.004` return (on late `ACCP`).
    - Reset `bank-simulator` to **`accept`**, inspect the complete end-to-end trace in Grafana Tempo (`http://localhost:23001`), and verify zero drift from the CLI:
      ```bash
-     docker compose -f deploy/compose/compose.yaml exec -T payments-api /ledgerctl verify --json
+     (cd services/payments && DATABASE_URL="postgres://ledger:${LEDGER_DB_PASSWORD:-ledger-local}@127.0.0.1:${POSTGRES_PORT:-25432}/ledger?sslmode=disable" go run ./cmd/ledgerctl verify --json)
      ```
      Expected: `{"ok":true,"total_postings_sum":0,"unbalanced_journals":0,"mismatched_account_heads":0,"negative_accounts":0,"mismatched_active_holds":0}`.
 
@@ -71,7 +75,7 @@ All five presets are preloaded in [presets.ts](../services/console/lib/presets.t
 
 Nothing is lost because the application process **never publishes directly to Kafka/Redpanda in the hot path** (eliminating the dual-write failure mode completely):
 
-1. **Atomic single-transaction commit:** Inside `services/payments/internal/ledger/store.go` (`CreateHoldTx`, `SettleHoldTx`, `ReleaseHoldTx`) and `services/payments/internal/payments/service.go`, the domain event (`FundsReserved`, `PaymentSettled`, `PaymentReverted`, or `PaymentUncertain`) — including the W3C `trace_parent` — is inserted into the `outbox` table (`services/payments/migrations/00001_ledger_schema.sql`) inside the **exact same PostgreSQL ACID transaction** as the journal, postings, hold, and payment row.
+1. **Atomic single-transaction commit:** Inside `services/payments/internal/ledger/store.go` (`CreateHoldTx`, `SettleHoldTx`, `ReleaseHoldTx`, and `InsertOutboxTx` called by `MarkUncertain` in `services/payments/internal/payments/service.go`), the domain event (`FundsReserved`, `PaymentSettled`, `PaymentReverted`, or `PaymentUncertain`) — including the W3C `trace_parent` — is inserted into the `outbox` table (`services/payments/migrations/00001_ledger_schema.sql`) inside the **exact same PostgreSQL ACID transaction** as the journal, postings, hold, and payment row.
 2. **WAL durability precedes client acknowledgment:** By the time `COMMIT` returns, PostgreSQL has already flushed the `outbox` row to its Write-Ahead Log (`wal_level=logical`). If `payments-api` or `payments-worker` receives `SIGKILL` one millisecond later, the ledger change and its event exist atomically in WAL.
 3. **Out-of-process CDC tailing:** **Debezium Server** (`deploy/platform/debezium/deployment.yaml`, `deploy/compose/debezium/`) tails the PostgreSQL logical replication slot (`dbz_outbox_slot`) via the Outbox Event Router SMT and publishes the record to Redpanda topic `payments.events.v1` partitioned by `aggregate_id` (`payment_id`).
 4. **Effectively-once downstream consumption:** Because CDC guarantees **at-least-once** delivery (Debezium could re-emit an event after a restart), `fraud-detector` (`services/payments/internal/fraud/`) deduplicates on `event_id` (the outbox UUID) using an atomic two-state Redis Lua script (`pending -> done`), preventing duplicate velocity increments or duplicate fraud alerts.
@@ -109,7 +113,7 @@ Avoiding double credit (and unbacked settlement loss) requires **five cooperatin
 4. **Status inquiry (`pacs.028`) + late signal handling (`10.3 s` `ACCP`):** The workflow enters an exponential-backoff `InquirePacs028` loop (`500 ms -> 4 s`, up to 5 attempts) while listening on the `psp-response` Temporal signal channel:
    - If the receiving bank confirms `RJCT` / `NOOR` (never received/credited), `RevertPayment` safely releases the hold back to debtor `available_minor` (`status = 'reverted'`).
    - If the late `ACCP` arrives at **10.3 s** (`isLate() == true`), the workflow does **not** ignore it or release the hold — because the receiving bank has irrevocably credited the beneficiary! Instead, it calls **`SettlePayment` exactly once** (matching the receiving bank's `camt.053` statement so clearing books stay balanced) and immediately invokes **`SendPacs004Return`** (`ReasonCode: "TM01"`, returning `PaymentResult{LateAcceptance: true, ReturnRequested: true}`) to recover funds through the formal ISO 20022 payment-return flow.
-5. **Monotonic database state machine (`SELECT ... FOR UPDATE`):** Even if a late webhook signal and a `pacs.028` poll both deliver `ACCP` concurrently, `SettleHoldTx` locks the `holds` row (`FOR UPDATE`), transitions `active -> settled` monotonically once, and treats any duplicate settlement attempt as an idempotent no-op — making double-posting structurally impossible.
+5. **Monotonic database state machine (`SELECT ... FOR UPDATE`):** Even if a late webhook signal and a `pacs.028` poll both deliver `ACCP` concurrently, `payments.Service.SettlePayment` (`services/payments/internal/payments/service.go`) locks the `payments` row (`lockPaymentTx` `FOR UPDATE`) and returns an idempotent `nil` no-op if `pay.Status == StatusSettled`, while `ledger.SettleHoldTx` locks the `holds` row (`FOR UPDATE`) and rejects any non-`active` hold with `ErrHoldAlreadyResolved` — making double-posting structurally impossible.
 6. **Verified by tests:** Proven deterministically via Temporal time-skipping tests (`services/payments/internal/workflow/workflow_test.go`) and live against `bank-simulator` `timeout_12s` + duplicate `Idempotency-Key` retries in `make load-timeout` (`100%` `uncertain` SLA guard, `0` duplicates, `0 €` drift; [load-baseline.md](results/load-baseline.md)).
 
 ---

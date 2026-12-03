@@ -50,8 +50,8 @@ Todas las métricas provienen de ejecuciones locales reales (WSL2 / Docker Engin
 | **Latencia de matching VoP** | Criterion release: **`1,015 µs`** (persona física) / **`2,600 µs`** (empresa) · HTTP vía `payments-api` a 100 TPS: **`p99 = 2,25 ms`** (SLO `< 5 ms`) | `make vop-bench` · [vop-benchmark.md](docs/results/vop-benchmark.md) |
 | **Carga sostenida (k6)** | Smoke 20 TPS: **`0,00 %` errores**, inicio `p50 = 27,45 ms` / `p99.9 = 207,32 ms`, E2E `p99 = 1,26 s` · Estrés 100 TPS (22.739 reqs): **`0,00 %` errores HTTP**, `0 €` descuadre (techo honesto single-node ~40 TPS E2E documentado) | `SMOKE=1 make load` · [load-baseline.md](docs/results/load-baseline.md) |
 | **SLA ante timeout de 12 s y partición** | **`100 %`** reversión `< 10 s` en partición · **`100 %`** guarda `uncertain` `< 10 s` en cuelgue de 12 s · **`0`** pagos duplicados ante reintentos `Idempotency-Key` | `make load-timeout` · [load-baseline.md](docs/results/load-baseline.md) |
-| **Caos e invariantes contables** | Full-drain limpio (`N=500`, Toxiproxy `5ms ± 5ms` en `redis`, 2 `SIGKILL` al worker): **`0 €` descuadre**, **`0`** roturas de reconciliación, **`0`** violaciones SQL · Ráfaga 10k (`14.988` reqs, `2.500` tormentas de duplicados): **`0`** duplicados, **`0 €` descuadre** | `make chaos` · [chaos-invariants.md](docs/results/chaos-invariants.md) |
-| **Cadena de suministro y K8s** | **85/85** manifiestos validados con `kubeconform` (K8s 1.32) · PSA `restricted` en `euroclear` y `cloudflare` · `NetworkPolicy` default-deny · **0 CVEs CRITICAL** (Trivy) · SBOM SPDX (Syft) + firmas keyless Sigstore Cosign | `.github/workflows/{ci,images,deploy}.yml` · [ADR-0006](docs/adr/0006-single-node-k3s-helm-cloudflare-tunnel.md) |
+| **Caos e invariantes contables** | Full-drain limpio (`N=500`, Toxiproxy `5ms ± 5ms` en `redis`, 2 `SIGKILL` al worker): **`0 €` descuadre**, **`0`** roturas de reconciliación, **`0`** violaciones SQL · Ráfaga 10k (`14.988` reqs, `2.500` tormentas de duplicados): **`0`** duplicados split-brain, **`0 €` descuadre** | `make chaos` · [chaos-invariants.md](docs/results/chaos-invariants.md) |
+| **Cadena de suministro y K8s** | **83** manifiestos K8s 1.32 (`79` validados por esquema + `4` CRDs omitidos, `0` errores vía `kubeconform`) · PSA `restricted` en `euroclear` y `cloudflare` · `NetworkPolicy` default-deny · **0 CVEs CRITICAL con fix** (Trivy) · SBOM SPDX (Syft) + firmas keyless Sigstore Cosign | `.github/workflows/{ci,images,deploy}.yml` · [ADR-0006](docs/adr/0006-single-node-k3s-helm-cloudflare-tunnel.md) |
 
 ---
 
@@ -90,7 +90,7 @@ OBS=1 make smoke
 
 ```bash
 make help          # lista todos los objetivos del Makefile
-make lint          # Go (golangci-lint), Rust (clippy/fmt/deny), Web (eslint/tsc), esquemas OpenAPI/JSON
+make lint          # Go (golangci-lint), Rust (clippy/fmt/deny), Web (eslint/tsc), OpenTofu (tflint) y Helm (kubeconform)
 make test          # Go (-race, incl. driver de caos), Rust (incl. eval VoP de 1.000 pares), Vitest
 make cover         # exige >=95 % de cobertura por componente (Go, Rust, Console)
 make vop-bench     # ejecuta evaluación VoP de 1.000 pares + micro-benchmarks Criterion

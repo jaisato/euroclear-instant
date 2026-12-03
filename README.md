@@ -51,7 +51,7 @@ All metrics below come from real local executions (WSL2 / Linux Docker Engine, 1
 | **Sustained Load Baseline (k6)** | 20 TPS smoke: **`0.00 %` errors**, init `p50 = 27.45 ms` / `p99.9 = 207.32 ms`, E2E `p99 = 1.26 s` · 100 TPS stress (22,739 reqs): **`0.00 %` HTTP errors**, `0 €` drift (honest single-node ~40 TPS E2E ceiling documented) | `SMOKE=1 make load` · [load-baseline.md](docs/results/load-baseline.md) |
 | **12 s Bank Timeout & Partition SLA** | **`100 %`** `< 10 s` reversion on partition · **`100 %`** `< 10 s` `uncertain` SLA guard on 12 s hang · **`0`** duplicate payments across concurrent `Idempotency-Key` retries | `make load-timeout` · [load-baseline.md](docs/results/load-baseline.md) |
 | **Chaos & Accounting Invariants** | Fresh full-drain (`N=500`, Toxiproxy `5ms ± 5ms` on hot-path `redis`, 2 `SIGKILL` worker kills): **`0 €` drift**, **`0`** recon breaks, **`0`** SQL check violations · 10k burst (`14,988` reqs, `2,500` duplicate storms): **`0`** split-brain duplicates, **`0 €` drift** | `make chaos` · [chaos-invariants.md](docs/results/chaos-invariants.md) |
-| **Supply Chain & K8s Security** | **85/85** `kubeconform` K8s 1.32 manifests · PSA `restricted` on `euroclear` & `cloudflare` · default-deny `NetworkPolicy` · **0 CRITICAL** Trivy CVEs · Syft SPDX SBOM + keyless Sigstore Cosign signatures | `.github/workflows/{ci,images,deploy}.yml` · [ADR-0006](docs/adr/0006-single-node-k3s-helm-cloudflare-tunnel.md) |
+| **Supply Chain & K8s Security** | **83** K8s 1.32 manifests (`79` schema-validated + `4` CRDs skipped, `0` errors via `kubeconform`) · PSA `restricted` on `euroclear` & `cloudflare` · default-deny `NetworkPolicy` · **0 fixed CRITICAL** Trivy CVEs · Syft SPDX SBOM + keyless Sigstore Cosign signatures | `.github/workflows/{ci,images,deploy}.yml` · [ADR-0006](docs/adr/0006-single-node-k3s-helm-cloudflare-tunnel.md) |
 
 ---
 
@@ -90,7 +90,7 @@ OBS=1 make smoke
 
 ```bash
 make help          # list every Makefile target
-make lint          # Go (golangci-lint), Rust (clippy/fmt/deny), Web (eslint/tsc), OpenAPI/JSON schemas
+make lint          # Go (golangci-lint), Rust (clippy/fmt/deny), Web (eslint/tsc), OpenTofu (tflint) & Helm (kubeconform)
 make test          # Go (-race, incl. chaos driver), Rust (incl. 1,000-pair VoP eval), Vitest
 make cover         # enforce >=95% coverage per component (Go, Rust, Console)
 make vop-bench     # run 1,000-pair VoP accuracy eval + Criterion micro-benchmarks

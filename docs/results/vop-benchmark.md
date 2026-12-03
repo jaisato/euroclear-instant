@@ -43,7 +43,7 @@ test dataset_1000_pairs_meets_accuracy_and_latency_targets ... ok
 | **Privacy invariant (`suggested_name` only on `CMTC`)** | **1,000 / 1,000 (100%)** | `100%` | **PASS** |
 | **Single-check latency (unoptimized `debug` profile)** | **p50 = 47.1 µs · p99 = 122.0 µs** | `p99 < 5,000 µs (5 ms)` | **PASS** |
 
-*\*The remaining 94 rows sit strictly on the conservative `MTCH` <-> `CMTC` boundary (e.g., triggering a close-match confirmation prompt with `suggested_name`), with **0** fraud bypasses and **0** false rejections.*
+*\*The remaining 94 rows sit strictly on the `MTCH` <-> `CMTC` boundary (never crossing into `NMTC` and never misclassifying any `NMTC` fraud pair), with **0** fraud bypasses and **0** false rejections.*
 
 ---
 
