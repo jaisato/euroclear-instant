@@ -19,7 +19,7 @@ flowchart TB
 
   payer -->|"HTTPS via Cloudflare WAF"| system
   ops -->|"HTTPS via Cloudflare Access"| system
-  system -->|"Daily & intraday ETag XML fetch"| eu_fsf
+  system -->|"Daily CronJob & optional intraday ETag XML fetch"| eu_fsf
   system -->|"Encrypted CNPG WAL & daily base backups"| s3
 ```
 
@@ -36,11 +36,11 @@ flowchart TB
   subgraph ns_euroclear["Namespace: euroclear (PSA restricted)"]
     console["console (Next.js 16 BFF + UI :3000)"]
     api["payments-api (Go 1.27 :8080)"]
-    worker["payments-worker (Go 1.27 Temporal Worker :8083)"]
+    worker["payments-worker (Go 1.27 Temporal Worker :8080)"]
     vop["vop-service (Rust 1.100 axum :8081)"]
-    banksim["bank-simulator (Go 1.27 ISO 20022 PSP :8082)"]
-    fraud["fraud-detector (Go 1.27 Redpanda Consumer :8085)"]
-    recon["reconciliation (Go 1.27 24/7 Engine :8086)"]
+    banksim["bank-simulator (Go 1.27 ISO 20022 PSP :8080)"]
+    fraud["fraud-detector (Go 1.27 Redpanda Consumer :8080)"]
+    recon["reconciliation (Go 1.27 24/7 Engine :8080)"]
     sanc["sanctions-screener (Rust CronJob)"]
   end
 
@@ -57,8 +57,8 @@ flowchart TB
     lgtm["Grafana LGTM (Prometheus + Tempo + Loki + Dashboards)"]
   end
 
-  user --> cf --> trf --> console
-  console -->|"BFF REST + SSE + traceparent"| api
+  user -->|"HTTPS / SSE"| cf --> trf --> console
+  console -->|"BFF REST + traceparent"| api
   console -->|"BFF Fault Control"| banksim
   console -->|"BFF Recon API"| recon
 
@@ -87,6 +87,7 @@ flowchart TB
   api -.->|"OTLP/HTTP"| otel
   worker -.->|"OTLP/HTTP"| otel
   vop -.->|"OTLP/HTTP + /metrics"| otel
+  banksim -.->|"OTLP/HTTP"| otel
   console -.->|"OTLP/HTTP"| otel
   fraud -.->|"OTLP/HTTP"| otel
   recon -.->|"OTLP/HTTP"| otel
@@ -118,8 +119,8 @@ flowchart LR
 
   subgraph payments_worker["payments-worker (Go)"]
     wf["SCTInstPayment Workflow (10s Timer + Selector + pacs.028 Loop)"]
-    acts["Activities (SendPacs008 MaxAttempts=1, InquirePacs028, RequestPacs004Return)"]
-    bank_cli["bankclient (No redirects, no blind retries, XML XSD)"]
+    acts["Activities (SendPacs008 MaxAttempts=1, InquirePacs028, SendPacs004Return, Settle/Revert/MarkUncertain)"]
+    bank_cli["bankclient (No redirects, no blind retries, ISO 20022 XML)"]
   end
 
   router --> vop_cli --> axum_h
@@ -160,8 +161,8 @@ sequenceDiagram
   Payer->>API: POST /v1/payments (Idempotency-Key, EndToEndId, amount_minor)
   API->>Redis: GET sanc:sha256(debtor/creditor IBAN)
   Redis-->>API: clear (<1 ms)
-  API->>PG: BEGIN TX: idempotency lock + ReserveHoldTx (double-entry) + INSERT payment + INSERT outbox(FundsReserved) + COMMIT
-  PG-->>API: 201 Created (status=reserved, hold=active)
+  API->>PG: idem.Claim (separate TX); then BEGIN TX: CreateHoldTx + INSERT payment + INSERT outbox(FundsReserved) + idempotency.CompleteTx + COMMIT
+  PG-->>API: COMMIT OK (payment_id, status=reserved, hold=active)
   API->>Temp: StartWorkflow SCTInstPayment (id=sctinst:sha256, REJECT_DUPLICATE)
   API-->>Payer: 201 Created (payment JSON)
 
@@ -207,8 +208,10 @@ sequenceDiagram
       Bank-->>Worker: pacs.002 ACCP (late commit)
       Worker-->>Temp: StatusACCP (isLate == true)
       Temp->>PG: SettlePayment (exact-once clearing consistency)
-      Temp->>Worker: RequestPacs004Return (LateAcceptance=true)
+      Temp->>Worker: SendPacs004Return (ReasonCode=TM01)
       Worker->>Bank: POST /iso20022/pacs004 (return request)
+    else Inquiry attempts exhausted without finality
+      Note over Temp,PG: Keep status=uncertain & hold=active for 24/7 reconciliation triage
     end
   end
 ```
@@ -223,22 +226,21 @@ sequenceDiagram
   participant Caller as Service / Activity
   participant PG as PostgreSQL (Ledger Schema)
 
-  Note over Caller,PG: Phase A — Reserve Hold (POST /v1/payments)
-  Caller->>PG: Lock account_heads (debtor) FOR UPDATE
+  Note over Caller,PG: Phase A — Reserve Hold (POST /v1/payments -> CreateHoldTx)
+  Caller->>PG: SELECT account_heads (debtor); UPDATE account_heads (available -= amount, held += amount, WHERE last_seq = $5)
   Caller->>PG: INSERT journal + 2 postings (-amount available, +amount held)
-  Caller->>PG: UPDATE account_heads (available -= amount, held += amount, last_seq += 2)
-  Caller->>PG: INSERT holds (status=active) + INSERT outbox(FundsReserved)
+  Caller->>PG: INSERT holds (status=active) + INSERT payment + INSERT outbox(FundsReserved) + idempotency.CompleteTx
   PG->>PG: COMMIT -> Deferred triggers verify SUM(postings) == 0 & available >= 0
 
   alt Settlement (ACCP)
-    Note over Caller,PG: Phase B1 — Settle Hold
-    Caller->>PG: Lock account_heads in ASC UUID order (debtor, settlement) FOR UPDATE
+    Note over Caller,PG: Phase B1 — Settle Hold (SettleHoldTx)
+    Caller->>PG: SELECT holds FOR UPDATE; UPDATE account_heads in ASC UUID order (debtor, settlement; optimistic last_seq)
     Caller->>PG: INSERT journal + 2 postings (-amount debtor/held, +amount settlement/available)
     Caller->>PG: UPDATE holds (status=settled) + UPDATE payments (status=settled) + INSERT outbox(PaymentSettled)
     PG->>PG: COMMIT -> Deferred triggers verify zero-sum
   else Reversion (RJCT / Timeout-Partition)
-    Note over Caller,PG: Phase B2 — Release Hold
-    Caller->>PG: Lock account_heads (debtor) FOR UPDATE
+    Note over Caller,PG: Phase B2 — Release Hold (ReleaseHoldTx)
+    Caller->>PG: SELECT holds FOR UPDATE; UPDATE account_heads (debtor: held -= amount, available += amount; optimistic last_seq)
     Caller->>PG: INSERT journal + 2 postings (-amount debtor/held, +amount debtor/available)
     Caller->>PG: UPDATE holds (status=released) + UPDATE payments (status=reverted) + INSERT outbox(PaymentReverted)
     PG->>PG: COMMIT -> Deferred triggers verify zero-sum

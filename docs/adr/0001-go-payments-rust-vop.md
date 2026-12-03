@@ -16,7 +16,7 @@ We must choose the implementation language(s) for:
 ## Decision Drivers
 
 - **Predictable tail latency (p99 / p99.9):** VoP must respond in `< 5 ms` p99; payment initiation targets `< 250 ms` p99.9 without stop-the-world GC spikes.
-- **Container memory density:** Seven application binaries share 32 GiB RAM with six stateful infrastructure services.
+- **Container memory density:** Seven application workloads (six Go/Rust deployments plus `console`, alongside the `sanctions-screener` CronJob — seven distroless Go/Rust container images in total) share 32 GiB RAM with six stateful infrastructure services.
 - **First-class Temporal, PostgreSQL, and Kafka SDKs:** Production-grade deterministic workflow replay (`go.temporal.io/sdk`), `pgx/v5`, and `franz-go`.
 - **Memory safety & zero-allocation string processing:** Unicode NFKD normalization, diacritic folding, Jaro-Winkler, OSA Damerau-Levenshtein, and European phonetic rules run on untrusted user strings on every transfer.
 - **Operational simplicity:** Static distroless images (`CGO_ENABLED=0` for Go; static musl/glibc-minimal for Rust) with fast cold start and minimal CVE surface.
@@ -37,7 +37,7 @@ Chosen option: **Option 1 — Go 1.27 modular monolith (`services/payments`) + R
 
 ### Measured Evidence
 
-- **VoP micro-benchmark & HTTP latency:** `vop-core` matches pairs in microseconds (`~1–2.4 µs` per comparison), and `vop-service` via `payments-api` measured **`p50 = 0.80 ms`, `p95 = 1.35 ms`, `p99 = 2.25 ms`** under 100 TPS sustained load ([load-baseline.md](../results/load-baseline.md)).
+- **VoP micro-benchmark & HTTP latency:** `vop-core` Criterion micro-benchmarks match pairs in `~1.0–2.6 µs` per comparison (`1.015 µs` natural person, `2.600 µs` legal entity), and `vop-service` via `payments-api` measured **`p50 = 0.80 ms`, `p95 = 1.35 ms`, `p99 = 2.25 ms`** under 100 TPS sustained load ([load-baseline.md](../results/load-baseline.md)).
 - **Payments initiation latency:** `payments-api` (EU sanctions Redis lookup + ACID hold + Outbox insert + Temporal start) measured **`p50 = 27.45 ms`, `p99 = 132.22 ms`, `p99.9 = 207.32 ms`** in smoke verification.
 - **Memory footprint:** All 7 distroless Go/Rust containers run comfortably within `64–128 MiB` memory requests (`deploy/helm/euroclear-instant/values.yaml`), leaving ample headroom for PostgreSQL, Temporal, Redpanda, and Grafana LGTM on a 32 GiB node.
 

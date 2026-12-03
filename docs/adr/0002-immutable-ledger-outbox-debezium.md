@@ -7,9 +7,9 @@
 
 ## Context and Problem Statement
 
-Every SEPA Instant payment mutates customer liquidity (reserve hold -> settle or release) and must publish domain events (`FundsReserved`, `PaymentSettled`, `PaymentReverted`, `PaymentUncertain`) to downstream consumers (`fraud-detector` and `reconciliation`). Two classic failure modes destroy financial integrity:
+Every SEPA Instant payment mutates customer liquidity (reserve hold -> settle or release) and must publish domain events (`FundsReserved`, `PaymentSettled`, `PaymentReverted`, `PaymentUncertain`) to downstream streaming consumers (`fraud-detector` and future audit/analytics pipelines; `reconciliation` independently queries PostgreSQL and `camt.053` directly). Two classic failure modes destroy financial integrity:
 1. **Mutable balance columns (`UPDATE accounts SET balance = balance - $1`):** lose audit trail, allow silent drift between history and current balance, and make post-incident root-cause analysis impossible.
-2. **Dual writes (commit PostgreSQL, then publish to Kafka/Redpanda in application code):** if the process crashes or the broker is unreachable in the milliseconds between `COMMIT` and `Produce`, the ledger changes without ever emitting an event (or vice versa), silently blinding fraud detection and reconciliation.
+2. **Dual writes (commit PostgreSQL, then publish to Kafka/Redpanda in application code):** if the process crashes or the broker is unreachable in the milliseconds between `COMMIT` and `Produce`, the ledger changes without ever emitting an event (or vice versa), silently blinding downstream fraud detection and event consumers.
 
 ## Decision Drivers
 
@@ -36,9 +36,9 @@ Chosen option: **Option 1 — Immutable double-entry ledger + Transactional Outb
   - `journals` and `postings` have `BEFORE UPDATE OR DELETE` triggers (`prevent_ledger_mutation()`) raising `restrict_violation`.
   - Deferred constraint triggers (`trg_journals_balanced`, `trg_postings_zero_sum`) execute `assert_journal_balanced()` at `COMMIT`, requiring `COUNT(*) >= 2` postings and `SUM(amount_minor) = 0` per journal.
   - `account_heads` stores per-account verifiable balance snapshots (`last_seq`, `available_minor`, `held_minor`, `allow_negative`) with a composite FK to `accounts(id, allow_negative)` and `CHECK (allow_negative OR available_minor >= 0)`.
-  - `ledger.postJournalTx` (`services/payments/internal/ledger/store.go`) locks participating `account_heads` rows in **strictly ascending `account_id` UUID order** to eliminate AB-BA deadlocks under high concurrency, and updates `account_heads` with optimistic sequence checks (`WHERE account_id = $1 AND last_seq = $2`).
+  - `ledger.postJournalTx` (`services/payments/internal/ledger/store.go`) updates participating `account_heads` rows in **strictly ascending `account_id` UUID order** with optimistic sequence checks (`WHERE account_id = $1 AND last_seq = $5`) before inserting `journals` and `postings`, eliminating AB-BA deadlocks under high concurrency.
 - **Transactional Outbox + Debezium Server (`deploy/platform/debezium/deployment.yaml`, `deploy/compose/debezium/`):**
-  - `ReserveHoldTx`, `SettleHoldTx`, `ReleaseHoldTx`, and `MarkUncertain` insert the domain event into `outbox` inside the **same PostgreSQL transaction** as the journal/postings/payment update, carrying W3C `trace_parent`.
+  - `CreateHoldTx`, `SettleHoldTx`, `ReleaseHoldTx`, and `MarkUncertain` insert the domain event into `outbox` inside the **same PostgreSQL transaction** as the journal/postings/payment update, carrying W3C `trace_parent`.
   - Debezium Server (`3.7.1.Final`, Quarkus-based, no Kafka Connect cluster) reads PostgreSQL's `wal_level=logical` replication slot (`dbz_outbox_slot`) using the Outbox Event Router SMT and publishes events to Redpanda topic `payments.events.v1` partitioned by `aggregate_id` (`payment_id`).
   - Consumers (`fraud-detector`) deduplicate idempotently on `event_id` (outbox UUID) via an atomic two-state Redis Lua script (`pending -> done`), making at-least-once CDC effectively-once for fraud alerts.
 - **Continuous verification (`ledgerctl verify --json` & `reconciliation`):**
@@ -51,6 +51,6 @@ Chosen option: **Option 1 — Immutable double-entry ledger + Transactional Outb
 
 ## Pros and Cons of Rejected Options
 
-- **Mutable balance + dual write:** Violates auditability and creates unrecoverable silent drift between ledger state and downstream fraud/reconciliation streams on process crash.
+- **Mutable balance + dual write:** Violates auditability and creates unrecoverable silent drift between ledger state and downstream fraud/event streams on process crash.
 - **Polling outbox relay:** Works (and is implemented as `internal/events.OutboxRelay` for isolated integration tests), but adds polling latency and extra `SELECT`/`UPDATE` write amplification on PostgreSQL compared to WAL tailing with Debezium.
 - **Kafka Connect cluster:** Adds heavy JVM memory overhead and REST worker management unnecessary when Debezium Server streams directly from PostgreSQL to Redpanda.

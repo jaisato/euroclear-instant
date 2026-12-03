@@ -31,13 +31,13 @@ Chosen option: **Option 1 — ≥95 % per-component CI coverage gate + thin `mai
 
 | Component | Tool & Command | Threshold | Explicit Exclusions | Verified Coverage (Phase 6) |
 |---|---|---|---|---|
-| **Go (`services/payments`)** | `go test -race -covermode=atomic -coverpkg=./...` + `vladopajic/go-test-coverage/v2` (`.testcoverage.yml`) | **≥ 95.0 % total** | `cmd/.*/main\.go$`, `_gen\.go$`, `\.pb\.go$`, `internal/testutil/` | **95.0 %** (`2,970 / 3,126`) |
+| **Go (`services/payments`)** | `go test -race -covermode=atomic -coverpkg=./...` + `vladopajic/go-test-coverage/v2` (`.testcoverage.yml`) | **≥ 95.0 % total** | `(^\|/)cmd/[^/]+/main\.go$`, `\.pb\.go$`, `(^\|/)internal/gen/`, `(^\|/)mock_[^/]+\.go$`, `(^\|/)internal/testutil/` | **95.0 %** (`2,970 / 3,126`) |
 | **Rust (`services/vop`)** | `cargo llvm-cov --workspace --locked --fail-under-lines 95` | **≥ 95.0 % lines** | `/src/main\.rs$` (process wiring only) | **97.10 %** (`4,453 / 4,586`) |
-| **TypeScript (`services/console`)** | Vitest + `@vitest/coverage-v8` (`vitest.config.ts`) | **≥ 95 % lines, statements, functions** | `.next/`, `*.config.*`, `e2e/` | **99.07 % lines** (`967 / 976`), **100 % funcs** (`160 / 160`) |
+| **TypeScript (`services/console`)** | Vitest + `@vitest/coverage-v8` (`vitest.config.ts`) | **≥ 95 % lines, statements, functions; ≥ 90 % branches** | `.next/**`, `**/*.d.ts`, `*.config.*`, `e2e/**`, `tests/**`, `coverage/**`, `node_modules/**` | **99.07 % lines** (`967 / 976`), **100 % funcs** (`160 / 160`), **90.44 % branches** |
 
 ### Architectural Pattern: Thin Entrypoints, Testable App Packages
 
-- Every Go binary in `services/payments/cmd/<name>/main.go` delegates immediately to `internal/app/<name>.Run(ctx, getenv, stdout, ...)`, so configuration parsing, migrations, health checkers, HTTP routing, Temporal/Kafka wiring, and graceful shutdown are fully exercised by tests.
+- Every Go binary in `services/payments/cmd/<name>/main.go` delegates immediately to `internal/app/<name>.Run(ctx, getenv, stdout, ...)` (with `cmd/healthcheck/main.go` delegating to `internal/platform/probe.Run(...)`), so configuration parsing, migrations, health checkers, HTTP routing, Temporal/Kafka wiring, and graceful shutdown are fully exercised by tests.
 - Every Rust binary (`vop-service`, `sanctions-screener`) exposes its router/engine in `lib.rs` with injectable directories, clocks, and env readers, leaving `main.rs` as thin startup glue.
 - Standalone behavioral suites — `tests/chaos/` (tested with `go test -race` in `ci.yml`), `tests/load/` (k6), `tests/vop-dataset/` (1,000-pair accuracy eval), and `services/console/e2e/` (Playwright) — prove end-to-end invariants without distorting unit/integration coverage metrics.
 
