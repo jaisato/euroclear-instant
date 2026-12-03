@@ -53,6 +53,21 @@ jobs:
       run:
         shell: bash
     steps:
+      # `v*` tags are outside the `main` ruleset, so the guarantee the old `branches: [main]`
+      # filter gave is enforced here: automatic deploys only ship commits that are on main.
+      - name: Refuse to auto-deploy a commit that is not on main
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${HEAD_SHA}" --jq .status)"
+          if [ "$status" != "behind" ] && [ "$status" != "identical" ]; then
+            echo "Images ran on ${HEAD_SHA}, which is not on main (compare status: ${status})." >&2
+            exit 1
+          fi
+
       - name: Check production deploy secrets
         id: preflight
         env:
