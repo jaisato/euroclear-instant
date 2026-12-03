@@ -7,7 +7,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # One group per commit outside PRs: a push run only covers its own diff (see `changes`), so it
+  # must not be dropped as a superseded pending run when several merges land in a row.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -88,8 +90,10 @@ jobs:
   go:
     name: Go (payments)
     needs: changes
-    # Path filtering only on PRs; pushes to main and manual runs test everything.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.go == 'true'
+    # Path filtering on PRs and on pushes to main (diff of the push, i.e. the squashed PR); manual
+    # runs test everything. The ruleset requires PR branches to be up to date, so the tree that
+    # lands on main is the one `ci-ok` already tested: the push run re-seeds the caches PRs read.
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -133,7 +137,7 @@ jobs:
   rust:
     name: Rust (vop)
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -172,7 +176,7 @@ jobs:
   web:
     name: TypeScript (console)
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.web == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -209,7 +213,7 @@ jobs:
   tofu:
     name: OpenTofu (infra)
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.tofu == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.tofu == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -242,7 +246,7 @@ jobs:
   helm:
     name: Helm & Kubernetes manifests
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.helm == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.helm == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -334,7 +338,15 @@ jobs:
   compose-smoke:
     name: Compose smoke (infra + apps)
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.compose == 'true'
+    # PRs run the smoke only for compose/Dockerfile changes. Pushes to main also run it for any
+    # service change: it is the only build + E2E pass of the integrated stack those PRs skip.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.compose == 'true' ||
+      (github.event_name == 'push' &&
+      (needs.changes.outputs.go == 'true' ||
+      needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.web == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
