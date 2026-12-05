@@ -1,7 +1,7 @@
 global:
   environment: production
   imageRegistry: ghcr.io/jaisato/euroclear-instant
-  imageTag: "0.5.0" # x-release-please-version
+  imageTag: "0.5.1" # x-release-please-version
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   existingSecret: euroclear-instant-secrets
