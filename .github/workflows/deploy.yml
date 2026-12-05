@@ -1,14 +1,22 @@
 name: Deploy Production
 
 on:
-  # Chained after `Images`, which now runs for release tags (and manual runs), not for every push
-  # to main. No `branches` filter here: a release build runs on the tag ref, so the job-level
-  # `if` below decides from `workflow_run.head_branch` (`main` or the `v*` tag name).
+  # Two automatic entry points, both after `Images` built a release:
+  #   - `workflow_dispatch` with `automatic: true`, sent by the last job of images.yml. This is
+  #     the path of a release-please release, whose `Images` run is started by GITHUB_TOKEN and
+  #     therefore emits no `workflow_run` event.
+  #   - `workflow_run`, for a `v*` tag pushed by a person or a PAT (the job-level `if` accepts
+  #     only that case, so one release never deploys twice).
   workflow_run:
     workflows: ["Images"]
     types: [completed]
   workflow_dispatch:
     inputs:
+      automatic:
+        description: "Set by images.yml: enforce the on-main guard and skip quietly while cluster secrets are missing"
+        required: false
+        default: false
+        type: boolean
       image_tag:
         description: "Image tag to deploy, e.g. 0.5.0 (default sha-<short_sha> exists only if Images ran for that commit)"
         required: false
@@ -42,8 +50,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
-      (github.event.workflow_run.head_branch == 'main' ||
-      startsWith(github.event.workflow_run.head_branch, 'v')))
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -56,10 +65,10 @@ jobs:
       # `v*` tags are outside the `main` ruleset, so the guarantee the old `branches: [main]`
       # filter gave is enforced here: automatic deploys only ship commits that are on main.
       - name: Refuse to auto-deploy a commit that is not on main
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.automatic
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
           status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${HEAD_SHA}" --jq .status)"
@@ -75,6 +84,7 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           KUBECONFIG_CI_B64: ${{ secrets.KUBECONFIG_CI_B64 }}
           EVENT_NAME: ${{ github.event_name }}
+          AUTOMATIC: ${{ inputs.automatic }}
         run: |
           set -euo pipefail
           missing=()
@@ -90,7 +100,7 @@ jobs:
               echo "Missing GitHub \`production\` Environment secrets: \`${missing[*]}\`."
               echo "Provision Hetzner + Cloudflare via \`infra/tofu\`, bootstrap \`deploy/platform\`, and add the secrets to enable automatic deployment."
             } >> "$GITHUB_STEP_SUMMARY"
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$AUTOMATIC" != "true" ]; then
               echo "Manual deploy requested but required secrets are missing: ${missing[*]}" >&2
               exit 1
             fi

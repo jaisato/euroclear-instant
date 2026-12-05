@@ -4,10 +4,17 @@ name: Images
 # minutes per run. `release.yml` dispatches this workflow on the tag it creates, because tags
 # created with GITHUB_TOKEN emit no push event; a tag pushed by a person or a PAT triggers it
 # directly. A manual run on `main` publishes `sha-<short_sha>` and `latest`.
+# With `deploy: true` (set by `release.yml`) the last job dispatches `deploy.yml` for the build.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Dispatch Deploy Production once every image is built (release.yml sets it)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: images-${{ github.ref }}
@@ -158,3 +165,32 @@ jobs:
           set -euo pipefail
           cosign sign --yes "$IMAGE_REF"
           cosign attest --yes --predicate "$SBOM_FILE" --type spdxjson "$IMAGE_REF"
+
+  # `workflow_run` does not fire for a run that GITHUB_TOKEN dispatched: the v0.5.0 release built
+  # its seven images and `Deploy Production` never started. The chain is therefore explicit:
+  # `release.yml` dispatches this workflow with `deploy: true` and this job dispatches `deploy.yml`.
+  # A tag pushed by a person or a PAT still deploys through `workflow_run` (see deploy.yml).
+  deploy:
+    name: Dispatch Deploy Production
+    needs: build-and-sign
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Own job so the dispatch permission never reaches the build and signing steps.
+    permissions:
+      actions: write
+    steps:
+      - name: Run deploy.yml for the images just published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The tag the build job published: the semver for a release tag, sha-<short_sha> otherwise.
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            image_tag="${GITHUB_REF_NAME#v}"
+          else
+            image_tag="sha-${GITHUB_SHA:0:7}"
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/dispatches" \
+            -f "ref=${GITHUB_REF_NAME}" -f "inputs[image_tag]=${image_tag}" -f "inputs[automatic]=true"
