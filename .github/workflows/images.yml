@@ -192,5 +192,8 @@ jobs:
           else
             image_tag="sha-${GITHUB_SHA:0:7}"
           fi
+          # `build_sha` pins the deploy to this build's commit: on a branch ref the dispatched run
+          # would otherwise check out whatever the branch tip is by the time it starts.
           gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/dispatches" \
-            -f "ref=${GITHUB_REF_NAME}" -f "inputs[image_tag]=${image_tag}" -f "inputs[automatic]=true"
+            -f "ref=${GITHUB_REF_NAME}" -f "inputs[image_tag]=${image_tag}" \
+            -f "inputs[automatic]=true" -f "inputs[build_sha]=${GITHUB_SHA}"
