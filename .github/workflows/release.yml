@@ -48,8 +48,12 @@ jobs:
     steps:
       # workflow_dispatch is one of the two events GITHUB_TOKEN is allowed to trigger. Running on
       # the tag ref keeps GITHUB_REF_TYPE=tag, so images.yml publishes the semver tag unchanged.
+      # `deploy=true` makes images.yml dispatch deploy.yml once every image is built: a run that
+      # GITHUB_TOKEN started emits no `workflow_run` event, so the chain cannot rely on it.
       - name: Run images.yml on the release tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
-        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/images.yml/dispatches" -f "ref=${TAG_NAME}"
+        run: >-
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/images.yml/dispatches"
+          -f "ref=${TAG_NAME}" -f "inputs[deploy]=true"
