@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.1](https://github.com/jaisato/euroclear-instant/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### CI/CD
+
+* **deploy:** dispatch Deploy Production explicitly after release images ([#49](https://github.com/jaisato/euroclear-instant/issues/49)) ([1f01e98](https://github.com/jaisato/euroclear-instant/commit/1f01e98c0a19a1098ec4405e5b1d362d8419c337))
+
+
+### Build & Dependencies
+
+* **deps:** bump minimatch from 11.0.9 to 11.0.10 in /services/console ([#51](https://github.com/jaisato/euroclear-instant/issues/51)) ([2031a95](https://github.com/jaisato/euroclear-instant/commit/2031a9509990db39e96aa75b6b8b8664b4edec31))
+
 ## [0.5.0](https://github.com/jaisato/euroclear-instant/compare/v0.4.0...v0.5.0) (2026-12-03)
 
 
