@@ -135,3 +135,7 @@ Delivered incrementally in 8 phases across dedicated feature branches, independe
 | 5 | Production platform (OpenTofu Hetzner CCX33 + k3s + Helm + CNPG + Cloudflare Tunnel + Cosign/SBOM + Runbooks) | ✅ Done |
 | 6 | OpenTelemetry tracing & Grafana dashboards, k6 load & 12 s timeout verification, 10k chaos & invariants evidence | ✅ Done |
 | 7 | ADRs 0001–0007, C4 & sequence diagrams, ISO 20022 glossary, VoP benchmark report, demo & interview guide | ✅ Done |
+
+## License
+
+[MIT](LICENSE).
