@@ -27,7 +27,7 @@ services:
       retries: 60
 
   vop-service:
-    image: rust:1.100.0-slim-trixie
+    image: rust:1.100.1-slim-trixie
     build: !reset null
     working_dir: /src
     environment:
