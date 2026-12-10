@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.2](https://github.com/jaisato/euroclear-instant/compare/v0.5.1...v0.5.2) (2026-12-10)
+
+
+### Build & Dependencies
+
+* **deps:** bump the compose-images group ([#53](https://github.com/jaisato/euroclear-instant/issues/53)) ([1f1b559](https://github.com/jaisato/euroclear-instant/commit/1f1b559e9028a7e06657884bf6bc0ce6a2169317))
+* **deps:** bump the go-minor-patch group ([#54](https://github.com/jaisato/euroclear-instant/issues/54)) ([a9dbff1](https://github.com/jaisato/euroclear-instant/commit/a9dbff198607cd9da6fc6c9b045f387cd9eff4b2))
+* **deps:** bump the npm-minor-patch group ([#56](https://github.com/jaisato/euroclear-instant/issues/56)) ([4256f34](https://github.com/jaisato/euroclear-instant/commit/4256f343b80011ee7e056e8371fa6ddfa09922c0))
+
 ## [0.5.1](https://github.com/jaisato/euroclear-instant/compare/v0.5.0...v0.5.1) (2026-12-05)
 
 
