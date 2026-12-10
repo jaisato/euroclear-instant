@@ -158,7 +158,7 @@ services:
   temporal-ui:
     <<: *restart
     profiles: [infra]
-    image: temporalio/ui:2.58.1
+    image: temporalio/ui:2.59.0
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CORS_ORIGINS: http://localhost:${CONSOLE_PORT:-23000}
@@ -344,7 +344,7 @@ services:
   otel-lgtm:
     <<: *restart
     profiles: [obs]
-    image: grafana/otel-lgtm:0.41.2
+    image: grafana/otel-lgtm:0.42.0
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
