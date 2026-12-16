@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.12
 # Builds every binary under cmd/; CMD selects which one the image runs.
 #   docker build --build-arg CMD=api -t euroclear/payments-api services/payments
-ARG GO_VERSION=1.27
+ARG GO_VERSION=1.27.5
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
