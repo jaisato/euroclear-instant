@@ -10,7 +10,7 @@ output "tunnel_id" {
 
 output "tunnel_token" {
   description = "Cloudflare Tunnel connector token."
-  value       = cloudflare_zero_trust_tunnel_cloudflared.cluster.tunnel_token
+  value       = data.cloudflare_zero_trust_tunnel_cloudflared_token.cluster.token
   sensitive   = true
 }
 
