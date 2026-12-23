@@ -114,7 +114,7 @@ services:
 
   temporal-schema:
     profiles: [infra]
-    image: temporalio/admin-tools:1.32.2
+    image: temporalio/admin-tools:1.33.0
     environment: *temporal-db-env
     entrypoint: ["/bin/sh", "/scripts/setup-schema.sh"]
     volumes: [./temporal/setup-schema.sh:/scripts/setup-schema.sh:ro]
@@ -125,7 +125,7 @@ services:
   temporal:
     <<: *restart
     profiles: [infra]
-    image: temporalio/server:1.32.2
+    image: temporalio/server:1.33.0
     environment:
       <<: *temporal-db-env
       BIND_ON_IP: 0.0.0.0
@@ -143,7 +143,7 @@ services:
 
   temporal-namespace:
     profiles: [infra]
-    image: temporalio/admin-tools:1.32.2
+    image: temporalio/admin-tools:1.33.0
     environment:
       # passthrough:/// avoids gRPC _grpclb SRV lookups that time out on WSL2 Docker DNS.
       TEMPORAL_ADDRESS: passthrough:///temporal:7233
@@ -158,7 +158,7 @@ services:
   temporal-ui:
     <<: *restart
     profiles: [infra]
-    image: temporalio/ui:2.60.1
+    image: temporalio/ui:2.61.0
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CORS_ORIGINS: http://localhost:${CONSOLE_PORT:-23000}
@@ -243,7 +243,7 @@ services:
   debezium:
     <<: *restart
     profiles: [apps]
-    image: quay.io/debezium/server:3.7.1.Final
+    image: quay.io/debezium/server:3.8.0.Final
     environment:
       LEDGER_DB_PASSWORD: ${LEDGER_DB_PASSWORD:-ledger-local}
       # The 3.7 image attaches the OpenTelemetry Java agent by default, and its Kafka
@@ -344,7 +344,7 @@ services:
   otel-lgtm:
     <<: *restart
     profiles: [obs]
-    image: grafana/otel-lgtm:0.43.0
+    image: grafana/otel-lgtm:0.44.0
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     ports:
