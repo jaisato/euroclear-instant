@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.3](https://github.com/jaisato/euroclear-instant/compare/v0.5.2...v0.5.3) (2026-12-23)
+
+
+### CI/CD
+
+* **deps:** bump the actions group with 2 updates ([#69](https://github.com/jaisato/euroclear-instant/issues/69)) ([f6a31eb](https://github.com/jaisato/euroclear-instant/commit/f6a31ebfa515cd5833c31d2f08243f144f6a3aba))
+
+
+### Build & Dependencies
+
+* **deps:** bump go.temporal.io/api ([#70](https://github.com/jaisato/euroclear-instant/issues/70)) ([48cb9c0](https://github.com/jaisato/euroclear-instant/commit/48cb9c01b242947d5522a3f793e9be1ae4fc4915))
+* **deps:** bump the compose-images group ([#66](https://github.com/jaisato/euroclear-instant/issues/66)) ([543e2cc](https://github.com/jaisato/euroclear-instant/commit/543e2ccc50009d29b6462d358e924d5072991d41))
+* **deps:** bump the npm-minor-patch group ([#68](https://github.com/jaisato/euroclear-instant/issues/68)) ([87812f3](https://github.com/jaisato/euroclear-instant/commit/87812f3b5cb10874ed40b758e8a0cf0307cb4a2c))
+* **deps:** bump the rust-minor-patch group ([#67](https://github.com/jaisato/euroclear-instant/issues/67)) ([9e1cdf0](https://github.com/jaisato/euroclear-instant/commit/9e1cdf029528a88205aad9eb08de12fa78a3c9f8))
+
 ## [0.5.2](https://github.com/jaisato/euroclear-instant/compare/v0.5.1...v0.5.2) (2026-12-16)
 
 
