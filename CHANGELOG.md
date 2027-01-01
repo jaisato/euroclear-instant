@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.4](https://github.com/jaisato/euroclear-instant/compare/v0.5.3...v0.5.4) (2027-01-01)
+
+
+### CI/CD
+
+* **deps:** bump the actions group with 3 updates ([#76](https://github.com/jaisato/euroclear-instant/issues/76)) ([5874571](https://github.com/jaisato/euroclear-instant/commit/5874571e36ef48f33f8f6d26d669cc5e0c3baf77))
+
+
+### Build & Dependencies
+
+* **deps:** bump quick-xml from 0.42.0 to 0.43.0 in /services/vop ([#74](https://github.com/jaisato/euroclear-instant/issues/74)) ([8ca25ed](https://github.com/jaisato/euroclear-instant/commit/8ca25edb246e5eacbf1f266028d7c8703c279a9a))
+* **deps:** bump the go-minor-patch group ([#72](https://github.com/jaisato/euroclear-instant/issues/72)) ([378d0ec](https://github.com/jaisato/euroclear-instant/commit/378d0ecec9a543d73f9464c5602c4fc77e182104))
+* **deps:** bump the npm-minor-patch group in /services/console with 2 updates ([#75](https://github.com/jaisato/euroclear-instant/issues/75)) ([c9528da](https://github.com/jaisato/euroclear-instant/commit/c9528da1a0cbf19694f14e68263bdcd50b78a7ee))
+* **deps:** bump the rust-minor-patch group ([#73](https://github.com/jaisato/euroclear-instant/issues/73)) ([31649a8](https://github.com/jaisato/euroclear-instant/commit/31649a89e2bad32db0dcdf6ca344f7893d9300a1))
+
 ## [0.5.3](https://github.com/jaisato/euroclear-instant/compare/v0.5.2...v0.5.3) (2026-12-23)
 
 
